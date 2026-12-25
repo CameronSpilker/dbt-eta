@@ -37,7 +37,7 @@ not real ones, so nothing is learned from them.
 
 ## dbt's log
 
-The log behind `l` is the same lines dbt would have printed, kept in memory for
+The log behind `d` is the same lines dbt would have printed, kept in memory for
 the run. `dbt-eta log` reads them back from dbt's own `logs/dbt.log`, leaving out the
 debug lines, so dbt-eta saves no copy.
 

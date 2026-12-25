@@ -28,7 +28,7 @@ USAGE = """Use dbt-eta in place of dbt:
 
   --all-logs   also show every line dbt prints
 
-While it runs, or just after, press l to swap to dbt's own log and back.
+While it runs, or just after, press d to swap to dbt's own log and back.
 
 Any other dbt command is handed to dbt unchanged.
 Run times and row counts are saved on this computer. dbt-eta sends nothing anywhere."""

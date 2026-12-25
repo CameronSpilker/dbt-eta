@@ -296,7 +296,7 @@ def finished_list(log, look, width, room, back, can_scroll):
     # Themes are a surprise, so nothing mentions them until someone has found one.
     side = f"t theme: {look.name}" if can_scroll and wide >= 60 and look.name != "basic" else ""
     if can_scroll and wide >= 60:
-        side = f"l dbt's log   {side}".rstrip()
+        side = f"d dbt's log   {side}".rstrip()
     if len(log) > fits:
         keys = f"{look['up']}{look['down']} scroll" if can_scroll else ""
         side = f"{first + 1} to {end} of {len(log)}   {f'{back} newer below' if back else keys}   {side}".rstrip()
@@ -335,7 +335,7 @@ def dbt_log(run, look, title, log, width, height, back, note=None):
         when = f"about {clock(run.steady_left())} left"
     else:
         when = f"{clock(run.elapsed())} so far"
-    return page(look, title, f"{when}   {len(run.done)} of {run.total}", [in_colour(x) for x in log], "l to go back",
+    return page(look, title, f"{when}   {len(run.done)} of {run.total}", [in_colour(x) for x in log], "d to go back",
                 width, height, back)
 
 
@@ -710,10 +710,10 @@ class Screen:
             self.ours, self.log = self.log, []
 
     def linger(self, title, ending, seconds=10):
-        """After a run, a moment to press l and swap between our view and dbt's.
+        """After a run, a moment to press d and swap between our view and dbt's.
 
         It ends by itself, so a command waiting its turn after this one still
-        gets it. Once l is pressed it stays until closed.
+        gets it. Once d is pressed it stays until closed.
         """
         if not self.live or not self.dbt:
             return
@@ -723,7 +723,7 @@ class Screen:
         if not self.keys.on:
             return
         try:
-            self.write(self.look.paint([("  l", "accent"), (" to swap to dbt's log, any other key to finish", "dim")]))
+            self.write(self.look.paint([("  d", "accent"), (" to swap to dbt's log, any other key to finish", "dim")]))
             end, asked = time.monotonic() + seconds, False
             while time.monotonic() < end and not asked:
                 asked = "log" in self.keys.read()
@@ -741,14 +741,14 @@ class Screen:
             self.keys.stop()
 
     def browse(self, title, ours, theirs):
-        """Both views of a finished run, l to swap and q to close."""
+        """Both views of a finished run, d to swap and q to close."""
         self.plain, self.back = True, 0
         self.open()
         while self.keys.on:
             columns, rows = self.size()
             log, fits = theirs if self.plain else ours, max(1, rows - 2)
             about = "as plain dbt" if self.plain else "with dbt-eta"
-            keys = f"l {'dbt-eta' if self.plain else 'plain dbt'}   q close"
+            keys = f"d {'dbt-eta' if self.plain else 'plain dbt'}   q close"
             self.show(page(self.look, title, about, log, keys, columns, rows, self.back), (columns, rows))
             most = max(0, len(log) - fits)
             for move in self.keys.read():

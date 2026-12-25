@@ -454,10 +454,11 @@ def test_the_same_rows_are_said_to_be_the_same():
     assert "same as last time" in said(5) and "+1 since" in said(4) and "last time" not in said(None)
 
 
-def test_l_swaps_to_dbts_log_and_back(monkeypatch):
+def test_d_swaps_to_dbts_log_and_back(monkeypatch):
     from dbt_eta.display import Screen
     from dbt_eta.keys import moves
-    assert moves("l") == ["log"]
+    assert all(moves(key) == ["log"] for key in "dDlL1")
+    assert moves("\x1b[1~") == ["top"]  # the Home key has a 1 in it
     run, _ = half_done()
     screen, typed = Screen(Terminal(), live=True, theme="basic"), []
     monkeypatch.setattr(screen, "size", lambda: (100, 30))

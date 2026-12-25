@@ -5,13 +5,14 @@ import sys
 
 MOVES = {"A": "up", "B": "down", "5~": "page up", "6~": "page down", "H": "top", "F": "bottom", "1~": "top",
          "4~": "bottom", "k": "up", "j": "down", "b": "page up", " ": "page down", "g": "top", "G": "bottom", "t": "theme",
-         "l": "log", "q": "quit", "\r": "quit", "\n": "quit"}
+         "d": "log", "D": "log", "l": "log", "L": "log", "1": "log",  # l was the first key, and reads as a 1
+         "q": "quit", "\r": "quit", "\n": "quit"}
 WINDOWS = {"H": "up", "P": "down", "I": "page up", "Q": "page down", "G": "top", "O": "bottom"}
 
 
 def moves(text):
     """Turn what was typed into moves. The mouse wheel arrives as arrow keys."""
-    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGtlq\r\n ])", text)
+    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGtdDlL1q\r\n ])", text)
     return ["quit"] if text == "\x1b" else [MOVES[a or b] for a, b in found if (a or b) in MOVES]
 
 
