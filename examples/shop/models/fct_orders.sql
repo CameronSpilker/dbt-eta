@@ -1,2 +1,2 @@
 -- depends_on: {{ ref('int_orders') }}
-select 1 as id, {{ busy(8000) }}
+select range as id, {{ busy(8000) }} from range(48210)
