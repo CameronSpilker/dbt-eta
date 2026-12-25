@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -34,7 +35,8 @@ KINDS = {"run": {"model"}, "test": {"test", "unit_test"}, "seed": {"seed"}, "sna
 TESTS = {"test", "unit_test"}
 # Lines the panel or the summary already covers. Anything else dbt says is shown.
 COVERED = {"MainReportVersion", "AdapterRegistered", "FoundStats", "Formatting", "ConcurrencyLine", "LogStartLine",
-           "FinishedRunningStats", "EndOfRunSummary", "StatsLine", "UnableToPartialParse", "PartialParsingNotEnabled"}
+           "FinishedRunningStats", "EndOfRunSummary", "StatsLine", "UnableToPartialParse", "PartialParsingNotEnabled",
+           "ArtifactWritten", "CommandCompleted"}
 
 
 def read_json(path):
@@ -190,7 +192,8 @@ def show(line, run, screen, everything, stopping):
                 screen.line(mark)
         if name == "NodeFinished" or "Skip" in name or (name.startswith("Log") and name.endswith("Result")):
             return  # said above; the details of a failure come at the end and are shown
-        if name in COVERED or not str(info.get("msg", "")).strip():
+        said = str(info.get("msg", "")).strip()
+        if name in COVERED or not said or (name == "Generic" and re.fullmatch(r"dbt [\d.]+\S*", said)):
             return
         if run.finished() and not screen.spaced:
             screen.spaced = True

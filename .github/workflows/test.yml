@@ -70,8 +70,22 @@ jobs:
               if seen[key] == 1 and (lv != "debug" or n == "NodeFinished"):
                   print(key, line[:1500])
           print(seen)
+          for r in json.load(open("target/run_results.json"))["results"][:2]: print("RESULT", {k: v for k, v in r.items() if k != "compiled_code"})
           EOF
           dbt --quiet ls -s stg_orders --output json --output-keys unique_id --target-path /tmp/t --log-path /tmp/t; ls /tmp/t target
       - run: dbt-eta build
-      - run: TERM=xterm script -qec "stty cols 100 rows 40; dbt-eta build" /dev/null | tail -c 9000
+      - run: |
+          pip install pyte
+          TERM=xterm script -qec "stty cols 100 rows 60; dbt-eta build" raw.txt > /dev/null
+          python - <<'EOF'
+          import re, pyte
+          raw = open("raw.txt", "rb").read().split(b"\n", 1)[1]
+          raw = re.sub(rb"\x1b\[\?2026h|\x1b\[2[23];2t|\x1b\]2;.*?\x07", b"", raw)
+          frames = raw.split(b"\x1b[?2026l")
+          screen = pyte.Screen(100, 60); feed = pyte.ByteStream(screen)
+          for i, f in enumerate(frames):
+              feed.feed(f)
+              if i in (len(frames) * 6 // 10, len(frames) - 1):
+                  print("=" * 40); print("\n".join(x.rstrip() for x in screen.display if x.strip()))
+          EOF
       - run: dbt-eta estimate build -s +fct_orders

@@ -38,15 +38,14 @@ class Run:
         node = node_info.get("unique_id")
         if name == "ConcurrencyLine":
             self.threads = data.get("num_threads") or self.threads
-            self.total = data.get("node_count") or self.total
-            self.started_at, self.begun = self.clock(), True
-            self.order.sort(key=self._planned_start())
-            if self.can_estimate():
-                self.first_guess = self.left()[0]
+            self._begin(data.get("node_count"))
         elif not node or "Batch" in name:
             return
         elif name == "LogStartLine":
+            if not self.begun:  # dbt v2 starts without a word
+                self._begin(data.get("total"))
             self.running[node] = self.clock()
+            self.threads = max(self.threads, len(self.running))
         elif name == "NodeFinished":
             self.facts[node] = facts.read(data)
         elif "execution_time" in data or "Skip" in name:
@@ -64,6 +63,13 @@ class Run:
                 self.warned.add(node)
             if status not in GOOD or status == "fail":
                 self.failed.add(node)
+
+    def _begin(self, total):
+        self.total = total or self.total
+        self.started_at, self.begun = self.clock(), True
+        self.order.sort(key=self._planned_start())
+        if self.can_estimate():
+            self.first_guess = self.left()[0]
 
     def written(self):
         """Rows and bytes so far, over every node that reported them."""

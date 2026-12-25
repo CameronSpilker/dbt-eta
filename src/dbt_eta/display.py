@@ -186,6 +186,8 @@ def result_line(run, look, node):
         bad = run.facts.get(node, {}).get("failures")
         why = f"failed on {plural(bad, 'row')}" if bad and kind(node) == "test" else "failed"
         return [(f"  {look['no']} {name}  {why}", "bad")]
+    if node in run.skipped and kind(node) in ("test", "unit_test"):
+        return None  # the model it tests says enough
     if node in run.skipped:
         return [(f"  {look['skip']} {name}  skipped", "dim")]
     if kind(node) in ("test", "unit_test"):

@@ -147,7 +147,7 @@ def test_no_code_that_could_reach_the_network():
     import pathlib
     import dbt_eta
     allowed = {"ast", "datetime", "hashlib", "heapq", "json", "os", "pathlib", "queue", "random", "shutil",
-               "signal", "statistics", "subprocess", "sys", "tempfile", "threading", "time"}
+               "re", "signal", "statistics", "subprocess", "sys", "tempfile", "threading", "time"}
     for file in pathlib.Path(dbt_eta.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
@@ -224,3 +224,10 @@ def test_keeps_the_same_lines_from_dbt_v1_and_v2():
             return json.dumps({"data": {}, "info": {"level": level, "name": name}}, separators=separators)
         assert wanted(line("info", "LogModelResult")) and wanted(line("debug", "NodeFinished"))
         assert not wanted(line("debug", "SQLQuery"))
+
+
+def test_dbt_v2_starts_without_saying_so():
+    run = Run({"a": set(), "b": set()}, {"a": 10, "b": 5}, set(), clock=lambda: 0.0)
+    run.handle(event("LogStartLine", "a", total=2))
+    run.handle(event("LogStartLine", "b", total=2))
+    assert run.begun and run.total == 2 and run.threads == 2 and run.left()[0] == 10
