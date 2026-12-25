@@ -327,6 +327,21 @@ def in_colour(text):
     return [(t, s) for t, s in out if t]
 
 
+def wrap(line, width):
+    """A long line over as many rows as it needs, lined up after the time. The end
+    of an error is often the part that matters, so nothing is cut."""
+    rows, row, room = [], [], width
+    indent = " " * 10 if width >= 40 else ""
+    for text, style in line:
+        while text:
+            if not room:
+                rows.append(row)
+                row, room = [(indent, None)], width - len(indent)
+            row.append((text[:room], style))
+            text, room = text[room:], max(0, room - len(text))
+    return rows + [row]
+
+
 def dbt_log(run, look, title, log, width, height, back, note=None):
     """The whole window as plain dbt would have it, under one line with the time left."""
     if note or run.finished():
@@ -335,8 +350,8 @@ def dbt_log(run, look, title, log, width, height, back, note=None):
         when = f"about {clock(run.steady_left())} left"
     else:
         when = f"{clock(run.elapsed())} so far"
-    return page(look, title, f"{when}   {len(run.done)} of {run.total}", [in_colour(x) for x in log], "d to go back",
-                width, height, back)
+    return page(look, title, f"{when}   {len(run.done)} of {run.total}", log, "d to go back", width,
+                 height, back)
 
 
 def page(look, title, about, log, keys, width, height, back):
@@ -350,7 +365,7 @@ def page(look, title, about, log, keys, width, height, back):
     room = width - 1 - sum(len(t) for t, _ in head)
     if room >= len(keys) + 2:
         head.append((f"{keys:>{room}}", "warn" if back else "dim"))
-    return [cut(line, width - 1) for line in [head, []] + [flat(x) for x in log[max(0, end - fits):end]]]
+    return [cut(line, width - 1) for line in [head, []] + [shorten(flat(x), width - 1) for x in log[max(0, end - fits):end]]]
 
 
 def colour_of(run, n):
@@ -560,6 +575,7 @@ class Screen:
         self.full, self.log, self.back, self.drawn, self.drawn_size = False, [], 0, [], None
         self.old_pause, self.room = None, 10
         self.ours, self.dbt, self.plain = [], [], False  # what dbt itself said, and whether that is on show
+        self.rows, self.rows_for = [], (0, 0)  # the same, wrapped: how many lines so far, and to what width
 
     def size(self):
         return shutil.get_terminal_size((100, 24))
@@ -580,7 +596,19 @@ class Screen:
         """Keep dbt's own line, for when someone asks to see its log."""
         for part in str(message).splitlines() or [""]:
             self.dbt.append(f"{stamp}  {part}" if stamp else part)
-            self.back += bool(self.back and self.plain)
+        if self.back and self.plain:  # stay on what you scrolled back to read
+            before = len(self.rows)
+            self.back += len(self.dbt_rows()) - before
+
+    def dbt_rows(self):
+        """dbt's log wrapped to the window. Only new lines are worked on, which keeps huge projects cheap."""
+        width = max(1, self.size()[0] - 1)
+        if self.rows_for[1] != width:
+            self.rows, self.rows_for = [], (0, width)
+        for text in self.dbt[self.rows_for[0]:]:
+            self.rows += wrap(in_colour(text), width)
+        self.rows_for = (len(self.dbt), width)
+        return self.rows
 
     def text(self, text):
         self.line([(text, None)])
@@ -648,7 +676,7 @@ class Screen:
         self.last = now
         self.look.tick += 1
         if self.plain:
-            lines = dbt_log(run, self.look, title, self.dbt, columns, rows, self.back, note)
+            lines = dbt_log(run, self.look, title, self.dbt_rows(), columns, rows, self.back, note)
         else:
             lines = top + finished_list(self.log, self.look, columns, rows - len(top), self.back, self.keys.on)
         self.show(lines, (columns, rows))
@@ -656,7 +684,7 @@ class Screen:
                       else f"{clock(run.steady_left())} left, {title}")
 
     def scroll(self, moves, fits):
-        most, was = max(0, len(self.dbt if self.plain else self.log) - fits), self.back
+        most, was = max(0, len(self.dbt_rows() if self.plain else self.log) - fits), self.back
         for move in moves:
             if move == "log":
                 self.plain, self.back = not self.plain, 0
@@ -718,12 +746,12 @@ class Screen:
         if not self.live or not self.dbt:
             return
         self.close()  # the tab gets its own name back now, not after the wait
-        ours, theirs = self.ours + ending, [in_colour(x) for x in self.dbt]
+        ours, other = self.ours + ending, "dbt-eta's view" if self.plain else "dbt's log"
         self.keys.start()
         if not self.keys.on:
             return
         try:
-            self.write(self.look.paint([("  d", "accent"), (" to swap to dbt's log, any other key to finish", "dim")]))
+            self.write(self.look.paint([("  d", "accent"), (f" to swap to {other}, any other key to finish", "dim")]))
             end, asked = time.monotonic() + seconds, False
             while time.monotonic() < end and not asked:
                 asked = "log" in self.keys.read()
@@ -733,20 +761,20 @@ class Screen:
             self.write("\r\x1b[K")
             if asked:
                 self.keys.stop()
-                self.browse(title, ours, theirs)
+                self.browse(title, ours)
         except KeyboardInterrupt:  # the run is over, so this only means "done here"
             self.write("\r\x1b[K")
         finally:
             self.leave()
             self.keys.stop()
 
-    def browse(self, title, ours, theirs):
+    def browse(self, title, ours):
         """Both views of a finished run, d to swap and q to close."""
-        self.plain, self.back = True, 0
+        self.plain, self.back = not self.plain, 0  # start with the one that is not in the terminal
         self.open()
         while self.keys.on:
             columns, rows = self.size()
-            log, fits = theirs if self.plain else ours, max(1, rows - 2)
+            log, fits = self.dbt_rows() if self.plain else ours, max(1, rows - 2)
             about = "as plain dbt" if self.plain else "with dbt-eta"
             keys = f"d {'dbt-eta' if self.plain else 'plain dbt'}   q close"
             self.show(page(self.look, title, about, log, keys, columns, rows, self.back), (columns, rows))

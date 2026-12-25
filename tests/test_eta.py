@@ -529,3 +529,36 @@ def test_quit_does_nothing_during_a_run():
     assert moves("q") == moves("\r") == moves("\x1b") == ["quit"]
     screen = Screen(Terminal(), live=True)
     assert screen.scroll(["quit"], 10) is False
+
+
+def test_long_lines_in_dbts_log_wrap(monkeypatch):
+    from dbt_eta.display import Screen, in_colour, wrap
+    message = "20:00:00  " + "x" * 200 + "\x1b[31mTHE END\x1b[0m"
+    rows = wrap(in_colour(message), 59)
+    assert all(sum(len(t) for t, _ in row) <= 59 for row in rows)
+    assert "".join(t for row in rows for t, _ in row if t.strip()) == "20:00:00  " + "x" * 200 + "THE END"
+    assert wrap([], 59) == [[]] and wrap(in_colour("x" * 59), 59) == [[("x" * 59, None)]]
+    assert len(wrap(in_colour("x" * 30), 1)) == 30
+    screen, columns = Screen(Terminal(), live=True), [60]
+    monkeypatch.setattr(screen, "size", lambda: (columns[0], 20))
+    screen.heard("20:00:00", "y" * 100)
+    assert len(screen.dbt_rows()) == 3
+    screen.heard("20:00:00", "z")
+    assert len(screen.dbt_rows()) == 4
+    screen.plain, screen.back = True, 2
+    screen.heard("20:00:00", "y" * 100)
+    assert screen.back == 5  # held in place by rows, not by lines
+    columns[0] = 200
+    assert len(screen.dbt_rows()) == 3
+
+
+def test_a_run_that_ends_on_dbts_log_swaps_to_ours_first(monkeypatch):
+    from dbt_eta.display import Screen
+    screen, typed = Screen(Terminal(), live=True, theme="basic"), [["log"], ["quit"]]
+    monkeypatch.setattr(screen, "size", lambda: (100, 30))
+    monkeypatch.setattr(screen.keys, "start", lambda: setattr(screen.keys, "on", True))
+    monkeypatch.setattr(screen.keys, "read", lambda: typed.pop(0))
+    screen.heard("12:00:00", "theirs")
+    screen.ours, screen.plain = [[("ours", None)]], True
+    screen.linger("dbt build", [])
+    assert "swap to dbt-eta's view" in screen.out.said and "theirs" not in screen.out.said and "ours" in screen.out.said
