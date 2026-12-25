@@ -106,28 +106,6 @@ test passed.
 
 ![An estimate: about 4 seconds, with a timeline of the plan](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/estimate.png)
 
-## Themes
-
-![The same run as a rocket, a unicorn and a lineage graph](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/themes.gif)
-
-Press `t` during a run to try the next one, or pick one here. It is remembered.
-
-```bash
-dbt-eta theme          # see them all
-dbt-eta theme space    # or basic, dbt, rainbow
-```
-
-| Theme | What happens |
-| --- | --- |
-| `basic` | Calm and still. This is what you start with. |
-| `dbt` | Your project's own lineage. Models light up orange as they finish, and sparks run down the lines to what is next. |
-| `space` | A rocket crosses the stars to a ringed planet, with a shooting star for every model that finishes. |
-| `rainbow` | A unicorn paints its way to a pot of gold. Running models are balloons, finished ones are flowers, and a failure brings rain. |
-
-They need a window at least 72 wide and 24 tall. In a smaller one you get the
-same colours without the art. They look best in a terminal with full colour,
-such as iTerm2, Ghostty, Windows Terminal or VS Code.
-
 ## Try it on a real project
 
 [examples/shop](https://github.com/CameronSpilker/dbt-eta/tree/main/examples/shop) runs on DuckDB, with no warehouse or login:
@@ -170,7 +148,6 @@ For a countdown there too, keep `~/.cache/dbt-eta` between runs:
 | `dbt-eta build`, `run`, `test`, `seed`, `snapshot` | run it, with the time left |
 | `dbt-eta estimate build` | see how long it would take |
 | `dbt-eta build --all-logs` | also see every line dbt prints |
-| `dbt-eta theme` | see the themes, or pick one |
 | `dbt-eta demo` | see it work without dbt |
 | `dbt-eta forget` | delete what is saved for this project |
 
