@@ -9,6 +9,7 @@ import shutil
 import sys
 import time
 
+from .facts import count, size, worth_a_look
 from .history import kind
 from .schedule import best_speedups, simulate
 
@@ -53,7 +54,7 @@ def fit(text, width):
 
 
 def plural(n, word):
-    return f"{n} {word}{'' if n == 1 else 's'}"
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
 def cut(line, width):
@@ -105,6 +106,8 @@ def panel(run, look, title, width, height=24):
         when = [("Finishing up", "bold")]
     elif knows:
         when = [(f"About {clock(left)} left", "bold"), dot, (f"done near {at(left)}", None)]
+    elif not run.planned:
+        when = [("Working out the time left", "bold")]
     else:
         when = [("Learning your run times", "bold"), dot, ("the next run will have a countdown", "dim")]
     lines.append([("  ", None), *when, dot, (f"{clock(run.elapsed())} so far", "dim")])
@@ -128,6 +131,10 @@ def panel(run, look, title, width, height=24):
         lines.append(row)
     if not shown:
         lines.append([(f"  {len(run.done)} of {run.total} done", None)])
+    rows, scanned = run.written()
+    if rows or scanned:
+        row = [(f"  {'Rows':<10}", None), (f"{count(rows):>4}", "bold"), (" written", "dim")] if rows else [("  ", None)]
+        lines.append(row + ([dot] if rows else []) * bool(scanned) + [(f"{size(scanned)} scanned", "dim")] * bool(scanned))
     if run.failed or run.skipped:
         lines.append([("  ", None), (f"{len(run.failed)} failed", "bad"), dot, (f"{len(run.skipped)} skipped", "dim")])
     lines.append([])
@@ -151,7 +158,7 @@ def panel(run, look, title, width, height=24):
 def colour_of(run, n):
     if n in run.failed:
         return "bad"
-    if n in run.skipped:
+    if n in run.skipped or n in run.warned:
         return "warn"
     if n in run.done:
         return "good"
@@ -176,19 +183,53 @@ def result_line(run, look, node):
     wide = max((len(short(n)) for n in run.order if kind(n) not in ("test", "unit_test")), default=0)
     name = f"{short(node):<{min(wide, 48)}}"
     if node in run.failed:
-        return [(f"  {look['no']} {name}  failed", "bad")]
+        bad = run.facts.get(node, {}).get("failures")
+        why = f"failed on {plural(bad, 'row')}" if bad and kind(node) == "test" else "failed"
+        return [(f"  {look['no']} {name}  {why}", "bad")]
     if node in run.skipped:
         return [(f"  {look['skip']} {name}  skipped", "dim")]
     if kind(node) in ("test", "unit_test"):
-        return None
+        if node not in run.warned:
+            return None
+        return [(f"  ! {name}  warned about {plural(run.facts.get(node, {}).get('failures', 0), 'row')}", "warn")]
     time_taken = run.actual.get(node)
     row = [("  ", None), (look["ok"], "good"), (f" {name}", None)]
-    if time_taken is not None:
-        row.append((f"  {took(time_taken):>7}", "dim"))
-        usual = run.estimates.get(node, 0)
-        if node not in run.guessed and time_taken > max(usual * 1.5, usual + 2):
-            row.append((f"  slower than its usual {took(usual)}", "warn"))
+    said = run.facts.get(node, {})
+    row.append((f"  {HOW.get(said.get('how'), said.get('how', '')):<11}", "dim"))
+    if time_taken is None:
+        return row
+    usual = run.estimates.get(node, 0)
+    slow = node in run.estimates and node not in run.guessed and time_taken > max(usual * 1.5, usual + 2)
+    row.append((f"  {took(time_taken):>7}", "warn" if slow else "dim"))
+    row += rows_of(said, run.rows_before.get(node))
+    if said.get("bytes"):
+        row.append((f"   {size(said['bytes'])} scanned", "dim"))
+    if slow:
+        row.append((f"   usually {took(usual)}", "warn"))
     return row
+
+
+HOW = {"materialized_view": "mat. view", "dynamic_table": "dynamic"}
+
+
+def rows_of(said, before):
+    """How many rows, and how that compares."""
+    if "rows" not in said:
+        return []
+    rows = said["rows"]
+    out = [(f"   {count(rows):>6}", None), (f" row{'' if rows == 1 else 's'}", "dim")]
+    if "new" in said:
+        parts = [f"{count(said[k])} {word}" for k, word in (("new", "new"), ("changed", "changed"), ("gone", "deleted"))
+                 if said[k]]
+        out.append((f"   {', '.join(parts)}", "dim"))
+    elif said["how"] in ("incremental", "snapshot"):
+        out.append(("   new or changed", "dim"))
+    elif worth_a_look(said, before):
+        out.append((f"   {'empty' if not rows else f'was {count(before)}'}", "warn"))
+    elif before is not None and rows != before:
+        out.append((f"   {'+' if rows > before else '-'}{count(abs(rows - before))} since last time",
+                    "good" if rows > before else "dim"))
+    return out
 
 
 def timeline(spans, chain, look, width, times=None, limit=12):
@@ -223,6 +264,11 @@ def summary(run, look, width):
         n = sum(x in run.done and x not in run.skipped for x in run.of_kind(*kinds))
         if n:
             counts.append(plural(n, label.lower().rstrip("s")))
+    rows, scanned = run.written()
+    if rows:
+        counts.append(f"{count(rows)} rows")
+    if scanned:
+        counts.append(f"{size(scanned)} scanned")
     dot = f"   {look['dot']}   "
     if run.stopped:
         head = [("  ", None), (f"Stopped after {took(run.elapsed())}", "bold")]
@@ -230,7 +276,7 @@ def summary(run, look, width):
     elif run.finished() and not run.failed:
         head = [("  ", None), (look["ok"], "good"), (f" Done in {took(run.elapsed())}", "bold")]
         if run.first_guess is not None:
-            counts.append(f"guessed {took(run.first_guess)} at the start")
+            counts.append(f"guessed {took(run.first_guess)}")
     elif run.failed:
         head = [("  ", None), (f"{look['no']} {len(run.failed)} failed", "bad"),
                 (f" in {took(run.elapsed())}", "bold")]
@@ -242,6 +288,12 @@ def summary(run, look, width):
     lines = [[], [*head, (dot + dot.join(counts), "dim")]]
     if run.failed and not run.stopped:
         lines.append([("  Once it is fixed, ", None), ("dbt retry", "accent"), (" picks up from here.", None)])
+    odd = run.odd()
+    if odd:
+        lines += [[], [("  Worth a look", "bold")]]
+        lines += [[("  ", None), (short(n), "warn"), (f" {why}.", None)] for n, why in odd[:8]]
+        if len(odd) > 8:
+            lines.append([(f"  and {len(odd) - 8} more", "dim")])
     if len(run.actual) < 2 or run.failed or run.stopped or not run.finished():
         return [cut(line, width - 1) for line in lines] + [[]]
     parents = {n: run.parents.get(n, set()) & run.actual.keys() for n in run.actual}
@@ -284,7 +336,7 @@ class Screen:
             os.system("")  # turns on colour codes in older Windows consoles
         self.look = Look(self.out)
         self.drawn, self.last, self.held, self.title = 0, time.monotonic(), [], None
-        self.spaced = False
+        self.spaced, self.shown = False, set()
 
     def size(self):
         return shutil.get_terminal_size((100, 24))

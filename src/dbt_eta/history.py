@@ -28,6 +28,7 @@ class History:
             data = {}
         self.times = data.get("times", {})
         self.threads = data.get("threads")
+        self.rows = data.get("rows", {})  # how many each table had last time
 
     def key(self, node):
         return f"{self.mode}:{node}"
@@ -64,7 +65,7 @@ class History:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent)
         with os.fdopen(fd, "w") as f:
-            json.dump({"times": self.times, "threads": self.threads}, f)
+            json.dump({"times": self.times, "threads": self.threads, "rows": self.rows}, f)
         os.replace(tmp, self.path)
 
 

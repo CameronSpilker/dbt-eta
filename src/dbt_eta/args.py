@@ -8,10 +8,10 @@ OTHER = {"clean", "clone", "compile", "debug", "deps", "docs", "init", "list", "
 MANY = {"-s", "--select", "-m", "--models", "--model", "--exclude", "--resource-type",
         "--resource-types", "--exclude-resource-type", "--exclude-resource-types"}
 ONE = {"--selector", "--state", "--defer-state", "--indirect-selection", "--vars", "-t", "--target",
-       "--profile", "--profiles-dir", "--project-dir", "--target-path"}
+       "--profile", "--profiles-dir", "--project-dir"}
 NONE = {"--defer", "--no-defer", "--favor-state", "--no-favor-state"}
 # Other flags with a value, so the value is never mistaken for the command.
-ONE_OTHER = {"--threads", "--log-format", "--log-format-file", "--log-level", "--log-level-file",
+ONE_OTHER = {"--threads", "--target-path", "--log-format", "--log-format-file", "--log-level", "--log-level-file",
              "--log-path", "--printer-width", "--event-time-start", "--event-time-end", "--sample",
              "--warn-error-options", "--record-timing-info", "-r", "--log-file-max-bytes"}
 

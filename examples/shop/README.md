@@ -1,6 +1,6 @@
 # Shop
 
-Eleven small models on DuckDB that keep the computer busy for about 20 seconds,
+Twelve small models on DuckDB that keep the computer busy for about 20 seconds,
 so there is something to watch. No warehouse or login needed.
 
 ```bash

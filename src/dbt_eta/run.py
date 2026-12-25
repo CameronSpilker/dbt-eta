@@ -1,21 +1,32 @@
 """One run: what is planned, going and done, and how long is left."""
 import time
 
+from . import facts
 from .history import GOOD, kind
 from .schedule import play_out, priorities
 
 
 class Run:
-    def __init__(self, parents, estimates, guessed, threads=None, clock=time.monotonic):
-        self.parents, self.estimates, self.guessed = parents, estimates, guessed
-        self.priority = priorities(parents)
+    def __init__(self, parents, estimates, guessed, threads=None, clock=time.monotonic, rows_before=None):
         self.threads, self.clock = threads or 1, clock
         self.started_at, self.total = clock(), len(parents)
+        self.facts, self.rows_before = {}, rows_before or {}
         self.running, self.done, self.actual = {}, set(), {}
-        self.failed, self.skipped, self.spans = set(), set(), {}
+        self.failed, self.skipped, self.warned, self.spans = set(), set(), set(), {}
         self.begun, self.first_guess, self.furthest = False, None, 0.0
         self._left, self.stopped = None, False
+        self.planned = False
+        self.plan(parents, estimates, guessed)
+
+    def plan(self, parents, estimates, guessed):
+        """The plan can arrive after dbt has started, so nobody waits for it."""
+        self.parents, self.estimates, self.guessed = parents, estimates, guessed
+        self.priority, self._left = priorities(parents), None
+        self.total = self.total if self.begun else len(parents)
+        self.planned = bool(parents)
         self.order = sorted(parents, key=self._planned_start())
+        if self.begun and self.can_estimate():
+            self.first_guess = self.elapsed() + self.left()[0]
 
     def _planned_start(self):
         spans = play_out(self.estimates, self.parents, self.threads, priority=self.priority)[2]
@@ -36,6 +47,8 @@ class Run:
             return
         elif name == "LogStartLine":
             self.running[node] = self.clock()
+        elif name == "NodeFinished":
+            self.facts[node] = facts.read(data)
         elif "execution_time" in data or "Skip" in name:
             began = self.running.pop(node, None)
             self.done.add(node)
@@ -47,8 +60,21 @@ class Run:
                 self.spans[node] = (began - self.started_at, self.clock() - self.started_at)
             if status in GOOD:
                 self.actual[node] = data["execution_time"]
+            if status == "warn":
+                self.warned.add(node)
             if status not in GOOD or status == "fail":
                 self.failed.add(node)
+
+    def written(self):
+        """Rows and bytes so far, over every node that reported them."""
+        return (sum(f.get("rows", 0) for f in self.facts.values()),
+                sum(f.get("bytes", 0) for f in self.facts.values()))
+
+    def odd(self):
+        """Tables worth a look, as (node, what is odd)."""
+        found = ((n, facts.worth_a_look(f, self.rows_before.get(n))) for n, f in self.facts.items()
+                 if n in self.actual)
+        return [(n, why) for n, why in found if why]
 
     def elapsed(self):
         return self.clock() - self.started_at

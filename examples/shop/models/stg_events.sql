@@ -1,1 +1,1 @@
-select 1 as id, {{ busy(12000) }}
+select range as id, {{ busy(12000) }} from range(1840000)

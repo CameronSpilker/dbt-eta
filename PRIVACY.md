@@ -11,9 +11,10 @@ on your computer:
 
 - the ids of your models and tests, such as `model.shop.stg_orders`
 - how long each took, for the last five runs
+- how many rows each table had last time
 - how many threads the last run used
 
-It never saves SQL, data, passwords or connection details. `dbt-eta forget`
+It never saves SQL, the data in your tables, passwords or connection details. `dbt-eta forget`
 deletes the file for the project you are in.
 
 ## What dbt itself does

@@ -37,7 +37,7 @@ def test_speedup_ignores_a_slow_model_nobody_waits_for():
 
 def test_ls_gets_the_selection_and_nothing_else():
     argv = ["--log-level", "info", "build", "--select", "a+", "tag:x", "--full-refresh", "--threads", "8",
-            "--exclude=b", "-t", "prod", "--fail-fast"]
+            "--exclude=b", "-t", "prod", "--fail-fast", "--target-path", "out"]
     assert args.command(argv) == "build"
     assert args.for_ls(argv) == ["--select", "a+", "tag:x", "--exclude=b", "-t", "prod"]
 
@@ -164,3 +164,53 @@ def test_stopping_is_not_failing():
     run.handle(event("LogModelResult", "model.p.m3", execution_time=1, status="error"))
     text = "".join(t for line in summary(run, Look(StringIO()), 90) for t, _ in line)
     assert "Stopped after 10s" in text and "3 of 6 finished" in text and "failed" not in text
+
+
+def finished(how, failures=0, **said):
+    from dbt_eta import facts
+    return facts.read({"node_info": {"materialized": how},
+                       "run_result": {"adapter_response": said, "num_failures": failures}})
+
+
+def test_rows_from_each_warehouse():
+    assert finished("table", rows_affected=48210.0) == {"how": "table", "rows": 48210}  # DuckDB, Postgres
+    assert finished("table", rows_affected="12", bytes_processed="900") == {"how": "table", "rows": 12, "bytes": 900}
+    snow = finished("incremental", code="SUCCESS", rows_affected=12, rows_inserted=12, rows_updated=3, rows_deleted=0)
+    assert snow["rows"] == 15 and (snow["new"], snow["changed"], snow["gone"]) == (12, 3, 0)
+
+
+def test_rows_left_out_when_not_real():
+    assert "rows" not in finished("table", code="SUCCESS", rows_affected=1)  # older Snowflake
+    assert "rows" not in finished("table", rows_affected=-1)  # Redshift
+    assert "rows" not in finished("table", query_id="x")  # Databricks
+    assert "rows" not in finished("view", rows_affected=1)
+    assert "rows" not in finished("test", rows_affected=1)
+
+
+def test_numbers_read_well():
+    from dbt_eta.facts import count, size
+    assert [count(n) for n in (0, 9999, 12345, 999_960, 1_840_000, 2_100_000_000)] == \
+        ["0", "9,999", "12.3k", "1M", "1.84M", "2.1B"]
+    assert count(120_000) == "120k"
+    assert [size(n) for n in (900, 1500, 3_100_000_000)] == ["900 B", "1.5 KB", "3.1 GB"]
+
+
+def test_odd_tables_are_pointed_out():
+    from dbt_eta.facts import worth_a_look
+    table = lambda n: {"how": "table", "rows": n}
+    assert "empty" in worth_a_look(table(0), None) and "had 500 rows" in worth_a_look(table(0), 500)
+    assert "down from 500" in worth_a_look(table(200), 500)
+    assert worth_a_look(table(0), 0) is None  # it was empty before too
+    assert worth_a_look(table(450), 500) is None and worth_a_look(table(9), None) is None
+    assert worth_a_look({"how": "incremental", "rows": 0}, None) is None
+
+
+def test_plan_can_arrive_after_the_start():
+    now = [0.0]
+    run = Run({}, {}, set(), clock=lambda: now[0])
+    run.handle(event("ConcurrencyLine", num_threads=2, node_count=2))
+    run.handle(event("LogStartLine", "a"))
+    now[0] = 2
+    assert not run.can_estimate() and run.total == 2
+    run.plan({"a": set(), "b": {"a"}}, {"a": 10, "b": 5}, set())
+    assert run.left() == (13, "a") and run.first_guess == 15 and run.total == 2

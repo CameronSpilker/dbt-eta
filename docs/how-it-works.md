@@ -3,8 +3,8 @@
 Adding up model times gives the wrong answer, because dbt runs several at once
 and some have to wait for others. So dbt-eta plays the run out.
 
-1. **What will run.** It passes your selection to `dbt ls`, and reads the order
-   from `target/manifest.json`. In a `build`, models also wait for the tests on
+1. **What will run.** While dbt starts up, it passes your selection to `dbt ls`
+   in a temporary folder, and reads the order from the manifest there. In a `build`, models also wait for the tests on
    the models above them.
 2. **How long each takes.** The median of the last five times. Full refreshes are
    kept apart. A model with no past gets the median of the others.
@@ -27,12 +27,21 @@ timeline. "Holding up the run" is the first model of that chain still going.
 
 If most of what is left has never been timed, it shows progress and no countdown.
 
+## Rows
+
+dbt logs a `NodeFinished` event for each node with what the warehouse answered,
+but only at debug level. dbt-eta asks for that level, keeps those events and
+drops the rest unread. A table is worth a look when it came out empty or with
+less than half the rows it had last time. Runs with `--empty` or `--sample` are
+not real ones, so nothing is learned from them.
+
 ## The code
 
 | File | Does |
 | --- | --- |
 | `schedule.py` | The graph and the playing out. No files, no dbt. |
 | `run.py` | What is planned, going and done |
-| `history.py` | The saved times |
+| `facts.py` | What the warehouse said: rows, bytes and failures |
+| `history.py` | The saved times and row counts |
 | `display.py` | Everything drawn on the screen |
 | `cli.py` | Runs dbt and reads its JSON log |

@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -21,12 +22,12 @@ USAGE = """Use dbt-eta in place of dbt:
   dbt-eta build -s +orders            run it, with the time left
   dbt-eta estimate build -s +orders   show how long it would take, and stop
   dbt-eta demo                        see it work, no dbt needed
-  dbt-eta forget                      delete the times saved for this project
+  dbt-eta forget                      delete what is saved for this project
 
   --all-logs   also show every line dbt prints
 
 Any other dbt command is handed to dbt unchanged.
-Run times are saved on this computer. dbt-eta sends nothing anywhere."""
+Run times and row counts are saved on this computer. dbt-eta sends nothing anywhere."""
 
 KINDS = {"run": {"model"}, "test": {"test", "unit_test"}, "seed": {"seed"}, "snapshot": {"snapshot"},
          "build": {"model", "test", "unit_test", "seed", "snapshot", "saved_query", "function"}}
@@ -51,29 +52,33 @@ def find_project(argv):
     return next((d for d in [here, *here.parents] if (d / "dbt_project.yml").exists()), here)
 
 
-def plan(dbt, argv, cmd, target_dir, screen):
-    """Ask dbt which nodes the command will run, and in what order they can."""
-    # This extra call is ours, so it should not add to dbt's own usage stats.
-    env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
-    child = subprocess.Popen(
-        [dbt, "--quiet", "ls", *args.for_ls(argv), "--output", "json", "--output-keys", "unique_id"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", env=env)
-    said = []
-    reader = threading.Thread(target=lambda: said.append(child.stdout.read()), daemon=True)
-    reader.start()
-    while reader.is_alive():
-        screen.wait("Planning the run")
-        reader.join(0.1)
-    screen.flush()
-    if child.wait():
+def plan(dbt, argv, cmd, target_dir):
+    """Ask dbt which nodes the command will run, and in what order they can.
+
+    This runs beside the real command, so it works in a folder of its own: two
+    dbts writing to one target folder would trip over each other.
+    """
+    with tempfile.TemporaryDirectory(prefix="dbt-eta-") as mine:
+        try:  # dbt's saved parse, which saves doing it again
+            shutil.copy(target_dir / "partial_parse.msgpack", mine)
+        except OSError:
+            pass
+        # This extra call is ours, so it should not add to dbt's own usage stats.
+        env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
+        listed = subprocess.run(
+            [dbt, "--quiet", "ls", *args.for_ls(argv), "--output", "json", "--output-keys", "unique_id",
+             "--target-path", mine, "--log-path", mine],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", env=env)
+        manifest = read_json(Path(mine) / "manifest.json")
+    if listed.returncode:
         return {}
     nodes = set()
-    for line in said[0].splitlines():
+    for line in listed.stdout.splitlines():
         try:
             nodes.add(json.loads(line)["unique_id"])
         except (ValueError, KeyError, TypeError):
             continue
-    manifest = read_json(target_dir / "manifest.json")
     info = manifest.get("nodes", {})
     nodes = {n for n in nodes if kind(n) in KINDS[cmd]
              and info.get(n, {}).get("config", {}).get("materialized") != "ephemeral"}
@@ -81,9 +86,26 @@ def plan(dbt, argv, cmd, target_dir, screen):
     return add_test_edges(parents, lambda n: kind(n) in TESTS) if cmd == "build" else parents
 
 
-def stream(dbt, argv, run, screen, title, everything):
+class Planner(threading.Thread):
+    """Plans in the background. `result` is None until it is ready."""
+
+    def __init__(self, *given):
+        super().__init__(daemon=True)
+        self.given, self.result = given, None
+        self.start()
+
+    def run(self):
+        try:
+            self.result = plan(*self.given)
+        except Exception:  # no countdown is better than no run
+            self.result = {}
+
+
+def stream(dbt, argv, run, screen, title, everything, planner, history):
     """Run dbt and follow along. Returns its exit code."""
     extra = ["--log-format", "json"]
+    if not args.has(argv, "--log-level"):
+        extra += ["--log-level", "debug"]  # where dbt puts row counts; show() keeps the rest quiet
     if not args.has(argv, "--log-format-file") and "DBT_LOG_FORMAT_FILE" not in os.environ:
         extra += ["--log-format-file", "debug"]  # keep logs/dbt.log as it always is
     child = subprocess.Popen([dbt, *argv, *extra], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -92,7 +114,9 @@ def stream(dbt, argv, run, screen, title, everything):
 
     def pump():
         for line in child.stdout:
-            lines.put(line)
+            # Most debug lines are SQL. Dropping them unread keeps this quick.
+            if '"level": "debug"' not in line or '"name": "NodeFinished"' in line:
+                lines.put(line)
         lines.put(None)
 
     threading.Thread(target=pump, daemon=True).start()
@@ -108,6 +132,9 @@ def stream(dbt, argv, run, screen, title, everything):
     before = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
         while True:
+            if planner and planner.result is not None:
+                run.plan(planner.result, *history.estimate(planner.result))
+                planner = None
             try:
                 line = lines.get(timeout=0.05)
                 if line is None:
@@ -121,6 +148,11 @@ def stream(dbt, argv, run, screen, title, everything):
                 screen.draw(run, title)
             else:
                 screen.wait("Starting dbt")
+        if planner:  # a run so short that it beat its own plan
+            planner.join(10)
+            if planner.result and not stopping:
+                run.plan(planner.result, *history.estimate(planner.result))
+                run.first_guess = None
         screen.flush()
         code = child.wait()
         return code if code >= 0 else 128 - code  # as a shell reports a signal
@@ -138,17 +170,20 @@ def show(line, run, screen, everything, stopping):
         if not stopping:
             screen.text(line)
         return
-    before = len(run.done)
     run.handle(event)
     if stopping:
         return  # dbt logs a long traceback here; logs/dbt.log keeps it
     name = info.get("name", "")
+    node = ((event.get("data") or {}).get("node_info") or {}).get("unique_id")
     if screen.live and not everything:
-        if len(run.done) > before:
-            mark = result_line(run, screen.look, event["data"]["node_info"]["unique_id"])
+        # The result comes first and its row count a moment later, in NodeFinished.
+        if node in run.done and node not in screen.shown and (name == "NodeFinished" or "Skip" in name):
+            screen.shown.add(node)
+            mark = result_line(run, screen.look, node)
             if mark:
                 screen.line(mark)
-            return
+        if name == "NodeFinished" or "Skip" in name or (name.startswith("Log") and name.endswith("Result")):
+            return  # said above; the details of a failure come at the end and are shown
         if name in COVERED or not str(info.get("msg", "")).strip():
             return
         if run.finished() and not screen.spaced:
@@ -156,6 +191,8 @@ def show(line, run, screen, everything, stopping):
             screen.line([])
         for part in str(info["msg"]).splitlines():
             screen.text("  " + part)
+        return
+    if info.get("level") == "debug":
         return
     stamp = str(info.get("ts", ""))[11:19]
     for part in str(info.get("msg", "")).splitlines() or [""]:
@@ -199,40 +236,57 @@ def with_dbt(argv, screen):
         if only_estimate:
             print("estimate works with build, run, test, seed and snapshot.", file=sys.stderr)
             return 2
+        if os.name == "posix":  # become dbt, so there is nothing in between
+            os.execv(dbt, [dbt, *argv])
         return subprocess.call([dbt, *argv])
 
     target_dir = project / (args.value(argv, "--target-path") or os.environ.get("DBT_TARGET_PATH") or "target")
     history = History(saved, args.has(argv, "-f", "--full-refresh"))
     history.seed(read_json(target_dir / "run_results.json"))
-    parents = plan(dbt, argv, cmd, target_dir, screen)
-    estimates, guessed = history.estimate(parents)
     threads = args.value(argv, "--threads")
     threads = int(threads) if threads and threads.isdigit() else history.threads
-    run = Run(parents, estimates, guessed, threads)
+    planner = Planner(dbt, argv, cmd, target_dir)
+    partial = args.has(argv, "--empty", "--sample")  # not real runs, so nothing to learn or compare
+    run = Run({}, {}, set(), threads, rows_before={} if partial else history.rows)
     if only_estimate:
+        while planner.is_alive():
+            screen.wait("Planning the run")
+            planner.join(0.1)
+        screen.flush()
+        run.plan(planner.result, *history.estimate(planner.result))
         return say_estimate(run, threads, screen)
 
-    code = stream(dbt, argv, run, screen, f"dbt {cmd}", everything)
+    code = stream(dbt, argv, run, screen, f"dbt {cmd}", everything, planner, history)
     if screen.live and (run.begun or run.stopped):
         for line in summary(run, screen.look, screen.size().columns):
             screen.line(line)
+    elif not screen.live:
+        for node, why in run.odd():
+            screen.text(f"[dbt-eta] worth a look: {short(node)} {why}")
+    if run.begun and not partial:
+        remember(run, history)
+    return code
+
+
+def remember(run, history):
     for node, seconds in run.actual.items():
         history.add(node, seconds)
-    if run.begun:
-        history.threads = run.threads
-        try:
-            history.save()
-        except OSError as e:
-            print(f"dbt-eta could not save these times: {e}", file=sys.stderr)
-    return code
+        said = run.facts.get(node, {})
+        if said.get("how") == "table" and "rows" in said:
+            history.rows[node] = said["rows"]
+    history.threads = run.threads
+    try:
+        history.save()
+    except OSError as e:
+        print(f"dbt-eta could not save these times: {e}", file=sys.stderr)
 
 
 def forget(saved):
     try:
         saved.unlink()
-        print("Deleted the times saved for this project.")
+        print("Deleted what was saved for this project.")
     except FileNotFoundError:
-        print("No times are saved for this project.")
+        print("Nothing is saved for this project.")
     return 0
 
 

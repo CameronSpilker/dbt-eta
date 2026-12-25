@@ -38,3 +38,21 @@ jobs:
       - run: pip install "dbt-core<2" dbt-duckdb ../..
       - run: dbt-eta build
       - run: dbt-eta estimate build -s +fct_orders
+  # dbt v2 is not supported yet. This shows how far it gets, and never fails the build.
+  with-dbt-v2:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      DBT_PROFILES_DIR: .
+    defaults:
+      run:
+        working-directory: examples/shop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install dbt ../.. && dbt --version
+      - run: dbt --log-format json --log-level debug build | cut -c1-600 | tail -n 60
+      - run: dbt-eta build
+      - run: dbt-eta estimate build -s +fct_orders
