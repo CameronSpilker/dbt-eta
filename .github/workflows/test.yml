@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
         exclude:
           - {os: macos-latest, python: "3.9"}
@@ -53,6 +53,25 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install dbt ../.. && dbt --version
-      - run: dbt --log-format json --log-level debug build | cut -c1-600 | tail -n 60
+      - run: |
+          dbt --log-format json --log-level debug build > /tmp/v2.jsonl
+          python - <<'EOF'
+          import json
+          seen = {}
+          for line in open("/tmp/v2.jsonl"):
+              try:
+                  e = json.loads(line)
+              except ValueError:
+                  print("RAW", line[:300]); continue
+              n, lv = e["info"]["name"], e["info"]["level"]
+              kind = (e["data"].get("node_info") or {}).get("materialized")
+              key = (n, lv, kind if n == "NodeFinished" else "")
+              seen[key] = seen.get(key, 0) + 1
+              if seen[key] == 1 and (lv != "debug" or n == "NodeFinished"):
+                  print(key, line[:1500])
+          print(seen)
+          EOF
+          dbt --quiet ls -s stg_orders --output json --output-keys unique_id --target-path /tmp/t --log-path /tmp/t; ls /tmp/t target
       - run: dbt-eta build
+      - run: TERM=xterm script -qec "stty cols 100 rows 40; dbt-eta build" /dev/null | tail -c 9000
       - run: dbt-eta estimate build -s +fct_orders

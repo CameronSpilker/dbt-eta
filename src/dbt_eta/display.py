@@ -272,7 +272,7 @@ def summary(run, look, width):
     dot = f"   {look['dot']}   "
     if run.stopped:
         head = [("  ", None), (f"Stopped after {took(run.elapsed())}", "bold")]
-        counts = [f"{len(run.actual)} of {run.total} finished"]
+        counts = [f"{len(run.actual)} of {run.total} finished"] if run.total else []
     elif run.finished() and not run.failed:
         head = [("  ", None), (look["ok"], "good"), (f" Done in {took(run.elapsed())}", "bold")]
         if run.first_guess is not None:
@@ -285,7 +285,7 @@ def summary(run, look, width):
     else:  # dbt gave up early and has said why
         head = [("  ", None), (f"dbt stopped after {took(run.elapsed())}", "bold")]
         counts = [f"{len(run.done)} of {run.total} finished"]
-    lines = [[], [*head, (dot + dot.join(counts), "dim")]]
+    lines = [[], [*head, *[(dot + c, "dim") for c in counts]]]
     if run.failed and not run.stopped:
         lines.append([("  Once it is fixed, ", None), ("dbt retry", "accent"), (" picks up from here.", None)])
     odd = run.odd()

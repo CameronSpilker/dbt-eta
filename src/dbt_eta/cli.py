@@ -86,6 +86,12 @@ def plan(dbt, argv, cmd, target_dir):
     return add_test_edges(parents, lambda n: kind(n) in TESTS) if cmd == "build" else parents
 
 
+def wanted(line):
+    """dbt v1 writes a space after each colon and v2 does not."""
+    debug = '"level": "debug"' in line or '"level":"debug"' in line
+    return not debug or '"name": "NodeFinished"' in line or '"name":"NodeFinished"' in line
+
+
 class Planner(threading.Thread):
     """Plans in the background. `result` is None until it is ready."""
 
@@ -107,7 +113,7 @@ def stream(dbt, argv, run, screen, title, everything, planner, history):
     if not args.has(argv, "--log-level"):
         extra += ["--log-level", "debug"]  # where dbt puts row counts; show() keeps the rest quiet
     if not args.has(argv, "--log-format-file") and "DBT_LOG_FORMAT_FILE" not in os.environ:
-        extra += ["--log-format-file", "debug"]  # keep logs/dbt.log as it always is
+        extra += ["--log-format-file", "default"]  # keep logs/dbt.log as it always is
     child = subprocess.Popen([dbt, *argv, *extra], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", bufsize=1)
     lines = queue.Queue()
@@ -115,7 +121,7 @@ def stream(dbt, argv, run, screen, title, everything, planner, history):
     def pump():
         for line in child.stdout:
             # Most debug lines are SQL. Dropping them unread keeps this quick.
-            if '"level": "debug"' not in line or '"name": "NodeFinished"' in line:
+            if wanted(line):
                 lines.put(line)
         lines.put(None)
 

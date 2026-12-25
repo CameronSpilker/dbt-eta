@@ -214,3 +214,13 @@ def test_plan_can_arrive_after_the_start():
     assert not run.can_estimate() and run.total == 2
     run.plan({"a": set(), "b": {"a"}}, {"a": 10, "b": 5}, set())
     assert run.left() == (13, "a") and run.first_guess == 15 and run.total == 2
+
+
+def test_keeps_the_same_lines_from_dbt_v1_and_v2():
+    import json
+    from dbt_eta.cli import wanted
+    for separators in ((", ", ": "), (",", ":")):
+        def line(level, name):
+            return json.dumps({"data": {}, "info": {"level": level, "name": name}}, separators=separators)
+        assert wanted(line("info", "LogModelResult")) and wanted(line("debug", "NodeFinished"))
+        assert not wanted(line("debug", "SQLQuery"))
