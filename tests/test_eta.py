@@ -423,3 +423,76 @@ def test_themes_stay_a_surprise_until_found():
     said = {name: "".join(t for line in finished_list([], Look(Terminal(), name), 100, 10, 0, True) for t, _ in line)
             for name in ("basic", "space")}
     assert "theme" not in said["basic"] and "t theme: space" in said["space"]
+
+
+def test_row_counts_from_snowflake_are_right_at_zero():
+    # dbt-snowflake 1.11.2 and newer. Its rows_affected stays 1 for an empty table.
+    stats = dict(code="SUCCESS", rows_updated=0, rows_deleted=0)
+    assert finished("table", rows_affected=1, rows_inserted=0, **stats)["rows"] == 0
+    assert finished("table", rows_affected=1, rows_inserted=1, **stats)["rows"] == 1
+    assert finished("table", rows_affected=500, rows_inserted=500, **stats) == {"how": "table", "rows": 500}
+    assert "rows" not in finished("table", code="SUCCESS", rows_affected=1, rows_inserted=None)
+
+
+def test_says_why_there_are_no_row_counts():
+    def ended(adapter, **said):
+        run = Run({"model.p.a": set()}, {"model.p.a": 1}, set(), clock=lambda: 0.0)
+        run.handle({"info": {"name": "AdapterRegistered"}, "data": {"adapter_name": adapter, "adapter_version": "=1.11.0"}})
+        run.handle(event("LogStartLine", "model.p.a", total=1))
+        run.handle(event("LogModelResult", "model.p.a", execution_time=1))
+        run.handle({"info": {"name": "NodeFinished"}, "data": {
+            "node_info": {"unique_id": "model.p.a", "materialized": "table"}, "run_result": {"adapter_response": said}}})
+        return run.no_rows()
+    assert "dbt-snowflake 1.11.0" in ended("snowflake", code="SUCCESS", rows_affected=1)
+    assert "duckdb 2" in ended("duckdb") and "this warehouse" in ended("databricks")
+    assert ended("duckdb", rows_affected=0) is None
+
+
+def test_the_same_rows_are_said_to_be_the_same():
+    from dbt_eta.display import rows_of
+    said = lambda before: "".join(t for t, _ in rows_of({"how": "table", "rows": 5}, before))
+    assert "same as last time" in said(5) and "+1 since" in said(4) and "last time" not in said(None)
+
+
+def test_l_swaps_to_dbts_log_and_back(monkeypatch):
+    from dbt_eta.display import Screen
+    from dbt_eta.keys import moves
+    assert moves("l") == ["log"]
+    run, _ = half_done()
+    screen, typed = Screen(Terminal(), live=True, theme="basic"), []
+    monkeypatch.setattr(screen, "size", lambda: (100, 30))
+    monkeypatch.setattr(screen.keys, "start", lambda: None)
+    monkeypatch.setattr(screen.keys, "read", lambda: [typed.pop()] if typed else [])
+    screen.draw(run, "dbt build")
+    screen.line([("ours", None)])
+    for i in range(50):
+        screen.heard("12:00:00", f"{i} of 50 OK created [\x1b[32mSUCCESS\x1b[0m]")
+
+    def shown(key):
+        typed.append(key)
+        screen.draw(run, "dbt build")
+        return "\n".join(screen.drawn)
+    assert "49 of 50" in shown("log") and "ours" not in shown("up")
+    assert screen.back == 1
+    screen.heard("12:00:00", "one more")
+    assert screen.back == 2  # stay on what was being read
+    assert "ours" in shown("log") and "of 50 OK" not in "\n".join(screen.drawn)
+    shown("log")
+    screen.out.said = ""
+    screen.close()
+    assert "49 of 50" in screen.out.said and "ours" not in screen.out.said  # keeps the one on show
+
+
+def test_dbts_last_run_is_read_from_its_own_log(tmp_path):
+    from dbt_eta.cli import last_log
+    assert last_log(tmp_path, []) == []
+    rule = "=" * 30
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "dbt.log").write_text(
+        f"{rule} 20:00:00.000001 | aaa {rule}\n20:00:00.1 [info ] [MainThread]: 1 of 1 START old\n"
+        f"{rule} 20:01:00.000001 | bbb {rule}\n"
+        "\x1b[0m20:01:00.1 [info ] [MainThread]: Concurrency: 4 threads\n"
+        "20:01:00.2 [debug] [Thread-1 (]: On model.p.a: create table a\n  as (select secret)\n"
+        "20:01:01.3 [error] [Thread-1 (]:   Runtime Error\n  line two\n"
+        f"{rule} 20:02:00.000001 | ccc {rule}\n20:02:00.1 [info ] [MainThread]: Installing dbt_utils\n")
+    assert last_log(tmp_path, []) == ["20:01:00  Concurrency: 4 threads", "20:01:01    Runtime Error", "  line two"]

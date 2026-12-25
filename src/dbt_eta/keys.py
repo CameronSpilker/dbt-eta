@@ -4,13 +4,14 @@ import re
 import sys
 
 MOVES = {"A": "up", "B": "down", "5~": "page up", "6~": "page down", "H": "top", "F": "bottom", "1~": "top",
-         "4~": "bottom", "k": "up", "j": "down", "b": "page up", " ": "page down", "g": "top", "G": "bottom", "t": "theme"}
+         "4~": "bottom", "k": "up", "j": "down", "b": "page up", " ": "page down", "g": "top", "G": "bottom", "t": "theme",
+         "l": "log"}
 WINDOWS = {"H": "up", "P": "down", "I": "page up", "Q": "page down", "G": "top", "O": "bottom"}
 
 
 def moves(text):
     """Turn what was typed into moves. The mouse wheel arrives as arrow keys."""
-    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGt ])", text)
+    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGtl ])", text)
     return [MOVES[a or b] for a, b in found if (a or b) in MOVES]
 
 

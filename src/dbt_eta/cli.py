@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import __version__, args, demo, themes
-from .display import Screen, clock, cut, result_line, short, summary, timeline
+from .display import Screen, clock, cut, in_colour, result_line, short, summary, timeline
 from .history import History, cache_path, kind
 from .run import Run
 from .schedule import add_test_edges, play_out, selected_parents
@@ -22,10 +22,13 @@ USAGE = """Use dbt-eta in place of dbt:
 
   dbt-eta build -s +orders            run it, with the time left
   dbt-eta estimate build -s +orders   show how long it would take, and stop
+  dbt-eta log                         show the last run as plain dbt printed it
   dbt-eta demo                        see it work, no dbt needed
   dbt-eta forget                      delete what is saved for this project
 
   --all-logs   also show every line dbt prints
+
+While it runs, press l to switch to dbt's own log, and l again to come back.
 
 Any other dbt command is handed to dbt unchanged.
 Run times and row counts are saved on this computer. dbt-eta sends nothing anywhere."""
@@ -176,9 +179,12 @@ def show(line, run, screen, everything, stopping):
         info = event["info"]
     except (ValueError, KeyError, TypeError):
         if not stopping:
+            screen.heard("", line)
             screen.text(line)
         return
     run.handle(event)
+    if info.get("level") != "debug":
+        screen.heard(str(info.get("ts", ""))[11:19], info.get("msg", ""))
     if stopping:
         return  # dbt logs a long traceback here; logs/dbt.log keeps it
     name = info.get("name", "")
@@ -268,6 +274,8 @@ def with_dbt(argv, screen):
     saved = cache_path(project, target)
     if argv[:1] == ["forget"]:
         return forget(saved)
+    if argv[:1] == ["log"]:
+        return say_log(project, argv, screen)
 
     dbt = os.environ.get("DBT_ETA_DBT") or shutil.which("dbt")
     if not dbt:
@@ -301,6 +309,9 @@ def with_dbt(argv, screen):
     if screen.live and (run.begun or run.stopped):
         for line in summary(run, screen.look, screen.size().columns):
             screen.line(line)
+        if run.begun and not everything and last_log(project, argv):
+            screen.line([("  See it as plain dbt: ", "dim"), ("dbt-eta log", "accent")])
+            screen.line([])
     elif not screen.live:
         for node, why in run.odd():
             screen.text(f"[dbt-eta] worth a look: {short(node)} {why}")
@@ -328,6 +339,44 @@ def forget(saved):
         print("Deleted what was saved for this project.")
     except FileNotFoundError:
         print("Nothing is saved for this project.")
+    return 0
+
+
+def last_log(project, argv):
+    """What dbt printed in its last run that built or tested something.
+
+    It comes from dbt's own logs/dbt.log, which has every line with its level,
+    so dbt-eta does not have to keep a copy.
+    """
+    folder = args.value(argv, "--log-path") or os.environ.get("DBT_LOG_PATH") or project / "logs"
+    try:
+        text = (Path(folder) / "dbt.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    for run in reversed(re.split(r"^={10,} .* \| .* ={10,}$", text, flags=re.M)):
+        lines, keep = [], False
+        for line in run.splitlines():
+            found = LOGGED.match(line)
+            if found:
+                keep = found[2] != "debug"
+                line = f"{found[1]}  {found[3]}"
+            if keep:
+                lines.append(line)
+        if any("Concurrency: " in x or " START " in x for x in lines):
+            return lines
+    return []
+
+
+LOGGED = re.compile(r"(?:\x1b\[0m)?(\d\d:\d\d:\d\d)\.\d+ \[(\w+) *\] \[[^\]]*\]: ?(.*)")
+
+
+def say_log(project, argv, screen):
+    lines = last_log(project, argv)
+    if not lines:
+        print("There is no dbt log for this project yet.", file=sys.stderr)
+        return 1
+    for line in lines:
+        screen.line(in_colour(line))
     return 0
 
 

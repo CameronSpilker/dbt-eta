@@ -40,6 +40,18 @@ def result(node, seconds):
     yield {"info": {"name": "NodeFinished"}, "data": {"node_info": info, "run_result": {"adapter_response": said}}}
 
 
+def dbt_line(node, number, total, seconds=None):
+    """A line the way dbt prints it."""
+    name, test = node.split(".")[2], node.startswith("test")
+    what = f"test {name}" if test else f"sql {'table' if name in ROWS else 'view'} model shop.{name}"
+    if seconds is None:
+        said, end = f"START {what}", "[RUN]"
+    else:
+        said = f"PASS {name}" if test else f"OK created {what}"
+        end = f"[\x1b[32m{'PASS' if test else 'SUCCESS'}\x1b[0m in {seconds:.2f}s]"
+    return f"{f'{number} of {total} {said} ':.<80} {end}"
+
+
 def play(screen, threads=4):
     parents = {f"model.shop.{m}": {f"model.shop.{p}" for p in ps} for m, (_, ps) in MODELS.items()}
     usual = {f"model.shop.{m}": s for m, (s, _) in MODELS.items()}
@@ -57,15 +69,21 @@ def play(screen, threads=4):
     run = Run(parents, usual, set(), threads, rows_before=before)
     run.handle({"info": {"name": "ConcurrencyLine"}, "data": {"num_threads": threads, "node_count": len(parents)}})
     screen.text("  A made up project, to show how dbt-eta looks. Nothing is really running.\n")
+    order, stamp = {}, lambda: time.strftime("%H:%M:%S", time.gmtime())  # dbt's log is in UTC too
+    screen.heard(stamp(), f"Concurrency: {threads} threads (target='dev')")
+    screen.heard(stamp(), "")
     for moment, starts, node in script:
         while run.elapsed() < moment:
             screen.draw(run, "dbt build")
             time.sleep(0.02)
         if starts:
             run.handle({"info": {"name": "LogStartLine"}, "data": {"node_info": {"unique_id": node}}})
+            order[node] = len(order) + 1
+            screen.heard(stamp(), dbt_line(node, order[node], len(parents)))
         else:
             for event in result(node, really[node]):
                 run.handle(event)
+            screen.heard(stamp(), dbt_line(node, order[node], len(parents), really[node]))
         line = None if starts else result_line(run, screen.look, node)
         if line:
             screen.line(line)

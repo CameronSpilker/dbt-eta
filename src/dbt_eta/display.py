@@ -295,6 +295,8 @@ def finished_list(log, look, width, room, back, can_scroll):
     first = max(0, end - fits)
     # Themes are a surprise, so nothing mentions them until someone has found one.
     side = f"t theme: {look.name}" if can_scroll and wide >= 60 and look.name != "basic" else ""
+    if can_scroll and wide >= 60:
+        side = f"l dbt's log   {side}".rstrip()
     if len(log) > fits:
         keys = f"{look['up']}{look['down']} scroll" if can_scroll else ""
         side = f"{first + 1} to {end} of {len(log)}   {f'{back} newer below' if back else keys}   {side}".rstrip()
@@ -304,15 +306,44 @@ def finished_list(log, look, width, room, back, can_scroll):
 
 
 def shorten(line, width):
-    """Where a line is too long, drop the words "since last time" before the number."""
+    """Where a line is too long, drop the words about last time before the number."""
     if sum(len(t) for t, _ in line) <= width:
         return line
-    return [(t.replace(" since last time", ""), s) for t, s in line]
+    return [(t.replace(" since last time", "").replace("same as last time", "same"), s) for t, s in line]
 
 
 def flat(line):
     """dbt's own messages can hold colour codes and tabs, which would upset the layout."""
     return [(re.sub(r"\x1b\[[0-9;]*m", "", t).expandtabs(4), s) for t, s in line]
+
+
+def in_colour(text):
+    """A line of dbt's log, with the colours dbt gave it as our own styles."""
+    parts, style = re.split(r"\x1b\[([0-9;]*)m", text.expandtabs(4)), None
+    out = [(parts[0], None)]
+    for code, words in zip(parts[1::2], parts[2::2]):
+        style = {"31": "bad", "32": "good", "33": "warn"}.get(code.split(";")[-1])
+        out.append((words, style))
+    return [(t, s) for t, s in out if t]
+
+
+def dbt_log(run, look, title, log, width, height, back, note=None):
+    """The whole window as plain dbt would have it, under one line with the time left."""
+    fits = max(1, height - 2)
+    back = max(0, min(back, len(log) - fits))
+    end = len(log) - back
+    if note or run.finished():
+        when = note or "Finishing up"
+    elif run.can_estimate():
+        when = f"about {clock(run.steady_left())} left"
+    else:
+        when = f"{clock(run.elapsed())} so far"
+    keys = f"{back} newer below   l to go back" if back else f"{look['up']}{look['down']} scroll   l to go back"
+    head = [(f"  {title}", "bold"), (f"   {when}   {len(run.done)} of {run.total}", None)]
+    room = width - 1 - sum(len(t) for t, _ in head)
+    if room >= len(keys) + 2:
+        head.append((f"{keys:>{room}}", "warn" if back else "dim"))
+    return [cut(line, width - 1) for line in [head, []] + [in_colour(x) for x in log[max(0, end - fits):end]]]
 
 
 def colour_of(run, n):
@@ -391,6 +422,8 @@ def rows_of(said, before):
     elif before is not None and rows != before:
         out.append((f"   {'+' if rows > before else '-'}{count(abs(rows - before))} since last time",
                     "good" if rows > before else "dim"))
+    elif before is not None:
+        out.append(("   same as last time", "dim"))
     return out
 
 
@@ -464,6 +497,9 @@ def summary(run, look, width):
         look_at += [[("  ", None), (short(n), "warn"), (f" {why}.", None)] for n, why in odd[:8]]
         if len(odd) > 8:
             look_at.append([(f"  and {len(odd) - 8} more", "dim")])
+    missing = run.no_rows()
+    if missing and not run.stopped:
+        look_at += [[], [(f"  No row counts: {missing}", "dim")]]
     lines, end = [], look_at + verdict
     if len(run.actual) < 2 or run.failed or run.stopped or not run.finished():
         return [cut(line, width - 1) for line in end] + [[]]
@@ -516,6 +552,7 @@ class Screen:
         self.spaced, self.shown = False, set()
         self.full, self.log, self.back, self.drawn, self.drawn_size = False, [], 0, [], None
         self.old_pause, self.room = None, 10
+        self.dbt, self.plain = [], False  # what dbt itself said, and whether that is on show
 
     def size(self):
         return shutil.get_terminal_size((100, 24))
@@ -527,10 +564,16 @@ class Screen:
     def line(self, line):
         if self.full:
             self.log.append(line)
-            self.back += bool(self.back)  # stay on what you scrolled back to read
+            self.back += bool(self.back and not self.plain)  # stay on what you scrolled back to read
         else:
             self._clear_wait()
             self.write(self.look.paint(line) + "\n")
+
+    def heard(self, stamp, message):
+        """Keep dbt's own line, for when someone asks to see its log."""
+        for part in str(message).splitlines() or [""]:
+            self.dbt.append(f"{stamp}  {part}" if stamp else part)
+            self.back += bool(self.back and self.plain)
 
     def text(self, text):
         self.line([(text, None)])
@@ -592,19 +635,25 @@ class Screen:
         moved = self.scroll(self.keys.read(), self.room)  # first, since it may change the theme
         if not moved and now - self.last < self.pace() and self.drawn:
             return
-        top = panel(run, self.look, title, columns, rows, note)[: rows - 1]
+        top = [] if self.plain else panel(run, self.look, title, columns, rows, note)[: rows - 1]
         self.room = rows - len(top) - 2
         self.scroll([], self.room)
         self.last = now
         self.look.tick += 1
-        lines = top + finished_list(self.log, self.look, columns, rows - len(top), self.back, self.keys.on)
+        if self.plain:
+            lines = dbt_log(run, self.look, title, self.dbt, columns, rows, self.back, note)
+        else:
+            lines = top + finished_list(self.log, self.look, columns, rows - len(top), self.back, self.keys.on)
         self.show(lines, (columns, rows))
         self.name_tab(f"{int(run.furthest * 100)}% {title}" if not run.can_estimate()
                       else f"{clock(run.steady_left())} left, {title}")
 
     def scroll(self, moves, fits):
-        most, was = max(0, len(self.log) - fits), self.back
+        most, was = max(0, len(self.dbt if self.plain else self.log) - fits), self.back
         for move in moves:
+            if move == "log":
+                self.plain, self.back = not self.plain, 0
+                return True  # the two lists differ in length, so any other key waits for the next frame
             if move == "theme":
                 self.look.wear(themes.after(self.look.name))
                 try:
@@ -646,7 +695,9 @@ class Screen:
         self._clear_wait()
         if self.full:
             self.leave()
-            self.write("".join(self.look.paint(x) + "\n" for x in self.log))
+            # Whichever list was on show is the one to keep.
+            kept = [in_colour(x) for x in self.dbt] if self.plain else self.log
+            self.write("".join(self.look.paint(x) + "\n" for x in kept))
             self.log = []
 
     def close(self):

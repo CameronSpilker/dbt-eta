@@ -87,6 +87,14 @@ mouse wheel in most terminals. `g` jumps to the first and `G` back to the latest
 
 When the run ends, the whole list stays in your terminal like any other output.
 
+### dbt's own log, any time
+
+Press `l` during a run to swap to the log you know from plain dbt, with the time
+left still on top. Press `l` again to come back. Whichever one is on show when the
+run ends is the one that stays in your terminal.
+
+Afterwards, `dbt-eta log` prints the last run just as dbt did.
+
 ### When it ends
 
 ![The end of a run: a timeline, and the models worth speeding up](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/finished.png)
@@ -148,6 +156,7 @@ For a countdown there too, keep `~/.cache/dbt-eta` between runs:
 | `dbt-eta build`, `run`, `test`, `seed`, `snapshot` | run it, with the time left |
 | `dbt-eta estimate build` | see how long it would take |
 | `dbt-eta build --all-logs` | also see every line dbt prints |
+| `dbt-eta log` | see the last run the way plain dbt prints it |
 | `dbt-eta demo` | see it work without dbt |
 | `dbt-eta forget` | delete what is saved for this project |
 
@@ -159,12 +168,17 @@ a query of its own.
 | Warehouse | You see, on dbt Core 1.x |
 | --- | --- |
 | BigQuery | rows, and data scanned |
-| Snowflake | rows, split into new, changed and deleted for incremental models |
-| Postgres, DuckDB | rows |
+| Snowflake | rows, split into new, changed and deleted for incremental models. Tables need dbt-snowflake 1.11.2 or newer |
+| Postgres | rows |
+| DuckDB | rows, with dbt-duckdb 1.12 and duckdb 2 or newer |
 | Redshift | rows, when it reports them |
 | Databricks | no rows, since it does not tell dbt |
 
-Views hold no rows. Only DuckDB has been tested on real runs so far. The rest
+Views hold no rows, and dbt gives none for Python models. If no table has any, the
+end of the run says why. Before moving to duckdb 2, check that whatever else opens
+your database file can read it: older versions of DuckDB cannot.
+
+Only DuckDB has been tested on real runs so far. The rest
 follow each dbt adapter's code, so [say so](https://github.com/CameronSpilker/dbt-eta/issues) if one looks off.
 
 ## Questions
