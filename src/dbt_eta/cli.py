@@ -23,7 +23,6 @@ USAGE = """Use dbt-eta in place of dbt:
   dbt-eta build -s +orders            run it, with the time left
   dbt-eta estimate build -s +orders   show how long it would take, and stop
   dbt-eta demo                        see it work, no dbt needed
-  dbt-eta theme                       see the themes, or pick one: dbt-eta theme space
   dbt-eta forget                      delete what is saved for this project
 
   --all-logs   also show every line dbt prints

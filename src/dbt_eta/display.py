@@ -293,7 +293,8 @@ def finished_list(log, look, width, room, back, can_scroll):
     back = max(0, min(back, len(log) - fits))
     end = len(log) - back
     first = max(0, end - fits)
-    side = f"t theme: {look.name}" if can_scroll and wide >= 60 else ""
+    # Themes are a surprise, so nothing mentions them until someone has found one.
+    side = f"t theme: {look.name}" if can_scroll and wide >= 60 and look.name != "basic" else ""
     if len(log) > fits:
         keys = f"{look['up']}{look['down']} scroll" if can_scroll else ""
         side = f"{first + 1} to {end} of {len(log)}   {f'{back} newer below' if back else keys}   {side}".rstrip()

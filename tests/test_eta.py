@@ -414,3 +414,12 @@ def test_choosing_a_theme(tmp_path, monkeypatch, capsys):
     for _ in themes.THEMES:
         names.append(themes.after(names[-1]))
     assert names[-1] == "basic" and set(names) == set(themes.THEMES)
+
+
+def test_themes_stay_a_surprise_until_found():
+    from dbt_eta.cli import USAGE
+    from dbt_eta.display import Look, finished_list
+    assert "theme" not in USAGE
+    said = {name: "".join(t for line in finished_list([], Look(Terminal(), name), 100, 10, 0, True) for t, _ in line)
+            for name in ("basic", "space")}
+    assert "theme" not in said["basic"] and "t theme: space" in said["space"]
