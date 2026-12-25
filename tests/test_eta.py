@@ -496,3 +496,36 @@ def test_dbts_last_run_is_read_from_its_own_log(tmp_path):
         "20:01:01.3 [error] [Thread-1 (]:   Runtime Error\n  line two\n"
         f"{rule} 20:02:00.000001 | ccc {rule}\n20:02:00.1 [info ] [MainThread]: Installing dbt_utils\n")
     assert last_log(tmp_path, []) == ["20:01:00  Concurrency: 4 threads", "20:01:01    Runtime Error", "  line two"]
+
+
+def test_swapping_views_after_the_run(monkeypatch):
+    from dbt_eta import display
+    monkeypatch.setattr(display.time, "sleep", lambda _: None)
+
+    def ended(*typed):
+        typed = list(typed)
+        screen = display.Screen(Terminal(), live=True, theme="basic")
+        monkeypatch.setattr(screen, "size", lambda: (100, 30))
+        monkeypatch.setattr(screen.keys, "start", lambda: setattr(screen.keys, "on", True))
+
+        def read():
+            screen.keys.pressed = bool(typed)
+            return typed.pop(0) if typed else []
+        monkeypatch.setattr(screen.keys, "read", read)
+        screen.ours = [[("ours", None)]]
+        screen.heard("12:00:00", "theirs")
+        screen.linger("dbt build", [[("the ending", None)]], seconds=0.05)
+        assert not screen.full and not screen.keys.on
+        return screen.out.said
+    assert "theirs" not in ended() and "theirs" not in ended([])  # nothing pressed, or some other key
+    assert "theirs" in ended(["log"], ["quit"]) and "the ending" not in ended(["log"], ["quit"])
+    both = ended(["log"], ["log"], ["quit"])
+    assert both.index("theirs") < both.index("ours") < both.index("the ending")
+
+
+def test_quit_does_nothing_during_a_run():
+    from dbt_eta.display import Screen
+    from dbt_eta.keys import moves
+    assert moves("q") == moves("\r") == moves("\x1b") == ["quit"]
+    screen = Screen(Terminal(), live=True)
+    assert screen.scroll(["quit"], 10) is False

@@ -28,7 +28,7 @@ USAGE = """Use dbt-eta in place of dbt:
 
   --all-logs   also show every line dbt prints
 
-While it runs, press l to switch to dbt's own log, and l again to come back.
+While it runs, or just after, press l to swap to dbt's own log and back.
 
 Any other dbt command is handed to dbt unchanged.
 Run times and row counts are saved on this computer. dbt-eta sends nothing anywhere."""
@@ -306,8 +306,10 @@ def with_dbt(argv, screen):
         return say_estimate(run, screen)
 
     code = stream(dbt, argv, run, screen, f"dbt {cmd}", everything, planner, history)
+    ending = []
     if screen.live and (run.begun or run.stopped):
-        for line in summary(run, screen.look, screen.size().columns):
+        ending = summary(run, screen.look, screen.size().columns)
+        for line in ending:
             screen.line(line)
         if run.begun and not everything and last_log(project, argv):
             screen.line([("  See it as plain dbt: ", "dim"), ("dbt-eta log", "accent")])
@@ -317,6 +319,8 @@ def with_dbt(argv, screen):
             screen.text(f"[dbt-eta] worth a look: {short(node)} {why}")
     if run.begun and not partial:
         remember(run, history)
+    if run.begun and not run.stopped:
+        screen.linger(f"dbt {cmd}", ending)
     return code
 
 

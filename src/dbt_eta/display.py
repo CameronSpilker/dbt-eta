@@ -329,21 +329,28 @@ def in_colour(text):
 
 def dbt_log(run, look, title, log, width, height, back, note=None):
     """The whole window as plain dbt would have it, under one line with the time left."""
-    fits = max(1, height - 2)
-    back = max(0, min(back, len(log) - fits))
-    end = len(log) - back
     if note or run.finished():
         when = note or "Finishing up"
     elif run.can_estimate():
         when = f"about {clock(run.steady_left())} left"
     else:
         when = f"{clock(run.elapsed())} so far"
-    keys = f"{back} newer below   l to go back" if back else f"{look['up']}{look['down']} scroll   l to go back"
-    head = [(f"  {title}", "bold"), (f"   {when}   {len(run.done)} of {run.total}", None)]
+    return page(look, title, f"{when}   {len(run.done)} of {run.total}", [in_colour(x) for x in log], "l to go back",
+                width, height, back)
+
+
+def page(look, title, about, log, keys, width, height, back):
+    """A list that fills the window, under one line that says what it is."""
+    fits = max(1, height - 2)
+    back = max(0, min(back, len(log) - fits))
+    end = len(log) - back
+    if len(log) > fits:
+        keys = (f"{back} newer below   " if back else f"{look['up']}{look['down']} scroll   ") + keys
+    head = [(f"  {title}", "bold"), (f"   {about}", None)]
     room = width - 1 - sum(len(t) for t, _ in head)
     if room >= len(keys) + 2:
         head.append((f"{keys:>{room}}", "warn" if back else "dim"))
-    return [cut(line, width - 1) for line in [head, []] + [in_colour(x) for x in log[max(0, end - fits):end]]]
+    return [cut(line, width - 1) for line in [head, []] + [flat(x) for x in log[max(0, end - fits):end]]]
 
 
 def colour_of(run, n):
@@ -552,7 +559,7 @@ class Screen:
         self.spaced, self.shown = False, set()
         self.full, self.log, self.back, self.drawn, self.drawn_size = False, [], 0, [], None
         self.old_pause, self.room = None, 10
-        self.dbt, self.plain = [], False  # what dbt itself said, and whether that is on show
+        self.ours, self.dbt, self.plain = [], [], False  # what dbt itself said, and whether that is on show
 
     def size(self):
         return shutil.get_terminal_size((100, 24))
@@ -654,6 +661,8 @@ class Screen:
             if move == "log":
                 self.plain, self.back = not self.plain, 0
                 return True  # the two lists differ in length, so any other key waits for the next frame
+            if move == "quit":
+                continue  # only means something once the run is over
             if move == "theme":
                 self.look.wear(themes.after(self.look.name))
                 try:
@@ -698,7 +707,59 @@ class Screen:
             # Whichever list was on show is the one to keep.
             kept = [in_colour(x) for x in self.dbt] if self.plain else self.log
             self.write("".join(self.look.paint(x) + "\n" for x in kept))
-            self.log = []
+            self.ours, self.log = self.log, []
+
+    def linger(self, title, ending, seconds=10):
+        """After a run, a moment to press l and swap between our view and dbt's.
+
+        It ends by itself, so a command waiting its turn after this one still
+        gets it. Once l is pressed it stays until closed.
+        """
+        if not self.live or not self.dbt:
+            return
+        self.close()  # the tab gets its own name back now, not after the wait
+        ours, theirs = self.ours + ending, [in_colour(x) for x in self.dbt]
+        self.keys.start()
+        if not self.keys.on:
+            return
+        try:
+            self.write(self.look.paint([("  l", "accent"), (" to swap to dbt's log, any other key to finish", "dim")]))
+            end, asked = time.monotonic() + seconds, False
+            while time.monotonic() < end and not asked:
+                asked = "log" in self.keys.read()
+                if self.keys.pressed and not asked:
+                    break
+                time.sleep(0.03)
+            self.write("\r\x1b[K")
+            if asked:
+                self.keys.stop()
+                self.browse(title, ours, theirs)
+        except KeyboardInterrupt:  # the run is over, so this only means "done here"
+            self.write("\r\x1b[K")
+        finally:
+            self.leave()
+            self.keys.stop()
+
+    def browse(self, title, ours, theirs):
+        """Both views of a finished run, l to swap and q to close."""
+        self.plain, self.back = True, 0
+        self.open()
+        while self.keys.on:
+            columns, rows = self.size()
+            log, fits = theirs if self.plain else ours, max(1, rows - 2)
+            about = "as plain dbt" if self.plain else "with dbt-eta"
+            keys = f"l {'dbt-eta' if self.plain else 'plain dbt'}   q close"
+            self.show(page(self.look, title, about, log, keys, columns, rows, self.back), (columns, rows))
+            most = max(0, len(log) - fits)
+            for move in self.keys.read():
+                if move == "quit":
+                    return
+                if move == "log":
+                    self.plain, self.back = not self.plain, 0
+                    break
+                step = {"up": 1, "down": -1, "page up": fits - 1, "page down": 1 - fits, "top": most, "bottom": -most}
+                self.back = max(0, min(self.back + step.get(move, 0), most))
+            time.sleep(0.03)
 
     def close(self):
         self.finish()

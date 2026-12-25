@@ -93,7 +93,11 @@ Press `l` during a run to swap to the log you know from plain dbt, with the time
 left still on top. Press `l` again to come back. Whichever one is on show when the
 run ends is the one that stays in your terminal.
 
-Afterwards, `dbt-eta log` prints the last run just as dbt did.
+It works when the run ends too. Press `l` to swap between the two, scroll either
+one, and `q` to close. If you press nothing for 10 seconds, or any other key, you
+get your prompt back.
+
+Later on, `dbt-eta log` prints the last run just as dbt did.
 
 ### When it ends
 

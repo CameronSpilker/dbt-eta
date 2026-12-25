@@ -92,8 +92,10 @@ def play(screen, threads=4):
         screen.draw(run, "dbt build")
         time.sleep(0.02)
     screen.finish()
-    for line in summary(run, screen.look, screen.size().columns):
+    ending = summary(run, screen.look, screen.size().columns)
+    for line in ending:
         screen.line(line)
+    screen.linger("dbt build", ending)
 
 
 def moment(look):
