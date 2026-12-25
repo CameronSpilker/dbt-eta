@@ -1,0 +1,46 @@
+version: 2
+models:
+  - name: dim_customers
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: fct_orders
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: fct_sessions
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: int_orders
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: int_sessions
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: rpt_daily
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: stg_customers
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: stg_events
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: stg_orders
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: stg_payments
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: stg_sessions
+    columns:
+      - name: id
+        data_tests: [unique, not_null]

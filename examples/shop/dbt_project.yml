@@ -1,0 +1,8 @@
+name: shop
+version: "1.0"
+profile: shop
+flags:
+  send_anonymous_usage_stats: false
+models:
+  shop:
+    +materialized: table
