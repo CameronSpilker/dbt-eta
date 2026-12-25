@@ -15,6 +15,8 @@ class Run:
         self.failed, self.skipped, self.warned, self.spans = set(), set(), set(), {}
         self.begun, self.first_guess, self.furthest = False, None, 0.0
         self._left, self.stopped, self.threads_told = None, False, False
+        self.seats, self._ends, self._holder, self._rival = [], None, None, None
+        self._graph = None
         self.planned = False
         self.plan(parents, estimates, guessed)
 
@@ -39,18 +41,22 @@ class Run:
         if name == "ConcurrencyLine":
             self.threads = data.get("num_threads") or self.threads
             self.threads_told = True
-            self._begin(data.get("node_count"))
+            self.total = data.get("node_count") or self.total
         elif not node or "Batch" in name:
             return
         elif name == "LogStartLine":
-            if not self.begun:  # dbt v2 starts without a word
+            if not self.begun:  # signing in to the warehouse comes before this, and is not counted
                 self._begin(data.get("total"))
             self.running[node] = self.clock()
             self.threads = max(self.threads, len(self.running))
+            if kind(node) not in ("test", "unit_test"):
+                self._seat(node)
         elif name == "NodeFinished":
             self.facts[node] = facts.read(data)
         elif "execution_time" in data or "Skip" in name:
             began = self.running.pop(node, None)
+            if node in self.seats:
+                self.seats[self.seats.index(node)] = None
             self.done.add(node)
             status = node_info.get("node_status")
             if "Skip" in name or status == "skipped":
@@ -64,6 +70,36 @@ class Run:
                 self.warned.add(node)
             if status not in GOOD or status == "fail":
                 self.failed.add(node)
+
+    def graph(self):
+        """The models and what each is built from, for drawing."""
+        if self._graph is None or self._graph["key"] != (id(self.parents), self.begun):
+            order = [n for n in self.order if kind(n) not in ("test", "unit_test")]
+            if len(order) > 60:  # too many to draw, so the ones that matter most to the run's length
+                order.sort(key=lambda n: -self.priority.get(n, 0))
+            inside = set(order)
+            self._graph = {"order": order, "key": (id(self.parents), self.begun), "state": self.state,
+                           "parents": {n: sorted(self.parents[n] & inside) for n in order}}
+        return self._graph if self.order else None
+
+    def state(self, node):
+        return ("bad" if node in self.failed else "skip" if node in self.skipped else "done" if node in self.done
+                else "run" if node in self.running else "wait")
+
+    def seated(self):
+        """What to list as running. Most tests end at once and would only
+        flicker, so a test gets a row after two seconds."""
+        for node, began in self.running.items():
+            if node not in self.seats and self.clock() - began >= 2:
+                self._seat(node)
+        return self.seats
+
+    def _seat(self, node):
+        """A running node keeps its row until it ends, so rows never trade places."""
+        if None in self.seats:
+            self.seats[self.seats.index(None)] = node
+        else:
+            self.seats.append(node)
 
     def _begin(self, total):
         self.total = total or self.total
@@ -114,6 +150,30 @@ class Run:
         if self._left is None or self._left[0] != state or now - self._left[1] >= 0.5:
             self._left = (state, now, self._work_out())
         return self._left[2]
+
+    def steady_left(self):
+        """The time left, made calm to look at.
+
+        It counts down like a clock, and moves only when the estimate has
+        really changed.
+        """
+        now, left = self.clock(), self.left()[0]
+        shown = None if self._ends is None else self._ends - now
+        if shown is None or shown < 0 or abs(shown - left) > max(1.5, left * 0.08):
+            self._ends = now + left
+        return self._ends - now
+
+    def steady_holder(self):
+        """What is holding up the run. A new one has to last a second to count,
+        so the label does not hop between two that are nearly equal."""
+        now, holding = self.clock(), self.left()[1]
+        if holding == self._holder or self._holder not in self.running:
+            self._holder, self._rival = holding, None
+        elif not self._rival or self._rival[0] != holding:
+            self._rival = (holding, now)
+        elif now - self._rival[1] >= 1:
+            self._holder, self._rival = holding, None
+        return self._holder
 
     def _work_out(self):
         now, pace, remaining = self.clock(), self.pace(), {}

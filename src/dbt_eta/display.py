@@ -5,19 +5,22 @@ width of the window before any colour codes go in.
 """
 import datetime
 import os
+import re
 import shutil
+import signal
 import sys
+import threading
 import time
 
+from . import scenes, themes
 from .facts import count, size, worth_a_look
 from .history import kind
+from .keys import Keys
 from .schedule import best_speedups, simulate
 
-STYLES = {"bold": "1", "dim": "38;5;244", "track": "38;5;238", "accent": "38;5;209", "good": "38;5;78",
-          "bad": "1;38;5;203", "warn": "38;5;221", "run": "38;5;81"}
-FANCY = {"bar": "━", "track": "━", "cell": "■", "empty": "□", "ok": "✓", "no": "✗", "skip": "–", "dot": "·",
+FANCY = {"bar": "━", "cell": "■", "empty": "□", "ok": "✓", "no": "✗", "skip": "–", "dot": "·", "up": "↑", "down": "↓",
          "spin": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"}
-PLAIN = {"bar": "#", "track": "-", "cell": "#", "empty": ".", "ok": "+", "no": "x", "skip": "-", "dot": "|",
+PLAIN = {"bar": "#", "cell": "#", "empty": ".", "ok": "+", "no": "x", "skip": "-", "dot": "|", "up": "up/", "down": "down",
          "spin": "|/-\\"}
 GROUPS = [("Seeds", ("seed",)), ("Snapshots", ("snapshot",)), ("Models", ("model",)),
           ("Tests", ("test", "unit_test")), ("Other", ("saved_query", "function"))]
@@ -68,93 +71,247 @@ def cut(line, width):
 
 
 class Look:
-    """What this terminal can show."""
+    """What this terminal can show, in the chosen theme."""
 
-    def __init__(self, out):
+    def __init__(self, out, theme="basic"):
         enc = (getattr(out, "encoding", "") or "").lower().replace("-", "")
-        self.glyphs = FANCY if enc.startswith("utf") else PLAIN
+        self.fancy = enc.startswith("utf")
+        self.glyphs = FANCY if self.fancy else PLAIN
         self.colour = out.isatty() and "NO_COLOR" not in os.environ
+        self.deep = os.environ.get("COLORTERM") in ("truecolor", "24bit") or "WT_SESSION" in os.environ
         self.tick = 0
+        self.wear(theme)
+
+    def wear(self, name):
+        self.name, self.theme = name, themes.get(name)
+        self.styles, self.codes = dict(self.theme["colours"]), {}
+        # The art needs colour and block characters. Without them a theme is only words.
+        self.scene = scenes.SCENES[name]() if name in scenes.SCENES and self.colour and self.fancy else None
+        self.back = self.theme["back"] if self.colour else None
 
     def __getitem__(self, name):
         return self.glyphs[name]
 
+    def word(self, text):
+        return self.theme["words"].get(text, text)
+
     def spin(self):
         return self["spin"][self.tick % len(self["spin"])]
 
-    def bar(self, share, width, style="accent"):
-        full = min(width, max(0, int(round(share * width))))
-        return [(self["bar"] * full, style), (self["track"] * (width - full), "track")]
+    def road(self, start, width, plain=False):
+        """Bar still to come. Its pattern is fixed in place, so stars stay put."""
+        road = "━" if plain else self.theme["road"]
+        road = road if self.fancy else "-"
+        return (road * (width // len(road) + 2))[start % len(road):][:width]
 
-    def paint(self, line):
+    def hue(self, place, style="good"):
+        """The colour for the finished thing at this place, from 0 to 1."""
+        hues = self.theme["hues"]
+        if hues and style != "warn" and self.colour:
+            return (hues[min(int(place * len(hues)), len(hues) - 1)], self.back, False)
+        return style
+
+    def bar(self, share, width, style="accent", plain=False):
+        """How far along something is. A theme may put a rocket at the front."""
+        full = min(width, max(0, int(round(share * width))))
+        head = self.theme["head"] if self.fancy and not plain and width >= 10 else ""
+        if head:
+            full = max(full, len(head))  # it waits at the start, all of it in view
+        done = full - len(head)
+        if self.theme["hues"]:
+            line = [(self["bar"], self.hue(i / width, style)) for i in range(done)]
+        else:
+            line = [(self["bar"] * done, style)]
+        return line + [(head, "bold"), (self.road(full, width - full, plain), "track")]
+
+    def code(self, colour, behind=False):
+        """The terminal's code for a colour, or for the nearest of its 256."""
+        if self.deep:
+            return "%d;2;%d;%d;%d" % (48 if behind else 38, *colour)
+        steps = (0, 95, 135, 175, 215, 255)
+        cube = [0 if v < 72 else min(range(1, 6), key=lambda i: abs(steps[i] - v)) for v in colour]
+        near = 16 + 36 * cube[0] + 6 * cube[1] + cube[2]
+        if not any(cube) or max(colour) - min(colour) < 14:  # the greys have finer steps
+            near = 232 + min(23, max(0, (sum(colour) // 3 - 3) // 10))
+        return f"{48 if behind else 38};5;{near}"
+
+    def sgr(self, style):
+        """A named style, or (front, back, bold) from a scene."""
+        if style not in self.codes:
+            if isinstance(style, tuple):
+                front, back, bold = style
+                parts = ["1"] * bold + ([self.code(front)] if front else [])
+                parts += [self.code(back, True)] if back else []
+            else:
+                parts = [self.styles[style]] if style else []
+            self.codes[style] = ";".join(parts)
+            if len(self.codes) > 20000:
+                self.codes = {}
+                return self.sgr(style)
+        return self.codes[style]
+
+    def paint(self, line, width=0):
+        """A line as text. With a width, it is on the theme's own background and fills it."""
         if not self.colour:
             return "".join(t for t, _ in line)
-        return "".join(f"\x1b[{STYLES[s]}m{t}\x1b[0m" if s and t else t for t, s in line)
+        if not width or not self.back:
+            return "".join(f"\x1b[{self.sgr(s if not self.back or not isinstance(s, tuple) or s[2] or s[1] != self.back else (s[0], None, False))}m{t}\x1b[0m" if s and t else t for t, s in line)
+        base = f"\x1b[0;{self.code(self.theme['fore'])};{self.code(self.back, True)}"
+        out = "".join(f"{base}{';' + self.sgr(s) if s else ''}m{t}" if not isinstance(s, tuple) else
+                      f"\x1b[0;{self.sgr(s)}m{t}" for t, s in line if t)
+        return out + base + "m" + " " * (width - sum(len(t) for t, _ in line)) + "\x1b[0m"
 
 
-def panel(run, look, title, width, height=24):
-    """The live view, as lines. Pure apart from the clock."""
+def scenery(run, look, title, width, rows, note=None, over=False):
+    """The theme's picture, showing where the run is."""
     knows = run.can_estimate()
-    left, holding = run.left() if knows else (None, None)
-    wide = min(width - 4, 96)
-    dot = (f"   {look['dot']}   ", "dim")
-
+    left = run.steady_left() if knows and not over else None
     share = run.progress(left)
-    lines = [[], [("  ", None), (title, "bold")]]
-    if run.threads_told:
-        lines[-1] += [dot, (plural(run.threads, "thread"), "dim")]
-    lines.append([("  ", None), *look.bar(share, max(wide - 6, 10)), (f" {int(share * 100):3d}%", "bold")])
-    if run.finished():
-        when = [("Finishing up", "bold")]
+    if over:
+        big = clock(run.elapsed())
+        under = (plural(len(run.failed), "failure") if run.failed else "done", "")
+    elif note or run.finished():
+        big, under = clock(run.elapsed()), (note or "Finishing up", "")
     elif knows:
-        when = [(f"About {clock(left)} left", "bold"), dot, (f"done near {at(left)}", None)]
-    elif not run.planned:
-        when = [("Working out the time left", "bold")]
+        big, under = clock(left), ("left", f"done near {at(left)}")
     else:
-        when = [("Learning your run times", "bold"), dot, ("the next run will have a countdown", "dim")]
-    lines.append([("  ", None), *when, dot, (f"{clock(run.elapsed())} so far", "dim")])
-    lines.append([])
+        big, under = clock(run.elapsed()), ("so far", "learning your run times" if run.planned else "working it out")
+    side = [plural(run.threads, "thread")] * bool(run.threads_told) + [f"{int(share * 100)}%"]
+    if not over and knows:
+        side.insert(0, f"{clock(run.elapsed())} so far")
+    running = [(i, (run.clock() - run.running[n]) / max(run.estimates.get(n, 10), 0.5))
+               for i, n in enumerate(run.seats) if n in run.running]
+    m = scenes.Moment(share, big, title, "   ".join(side), under, running,
+                      sum(kind(n) not in TESTS for n in run.done), len(run.failed), over, run.graph())
+    return look.scene.draw(width, rows, m, time.monotonic())
 
-    shown = 0
+
+def panel(run, look, title, width, height=24, note=None):
+    """The top of the screen, as lines.
+
+    It has the same number of lines from start to end, with everything in the
+    same place, so only the numbers and bars move.
+    """
+    knows = run.can_estimate()
+    wide = min(width - 4, WIDEST)
+    if look.scene and width >= 72 and height >= 24:
+        art = scenery(run, look, title, width, max(9, min(13, height - 17)), note)
+        return art + body(run, look, title, [[]], {0}, width, height - len(art), wide, run.steady_holder() if knows else None)
+    left = run.steady_left() if knows else None
+    holding = run.steady_holder() if knows else None
+    share = run.progress(left)
+
+    side = f"  {plural(run.threads, 'thread')}" if run.threads_told else ""
+    lines = [[], [("  ", None), (f"{title:<{wide - len(side)}}", "bold"), (side, "dim")]]
+    lines.append([("  ", None), *look.bar(share, max(wide - 6, 10)), (f" {int(share * 100):4d}%", "bold")])
+    so_far = f"{clock(run.elapsed())} so far"
+    if note or run.finished():
+        when = [(note or "Finishing up", "bold")]
+    elif not knows:
+        when = [("Learning your run times" if run.planned else "Working out the time left", "bold")]
+        if run.planned and wide >= 80:
+            when.append(("   the next run will have a countdown", "dim"))
+    else:
+        when = [(f"{f'About {clock(left)} left' if left >= 1 else 'Almost done':<22}", "bold"),
+                (f"done near {at(left)}", None)]
+    used = sum(len(t) for t, _ in when)
+    lines += [[("  ", None), *when, (f"{so_far:>{max(wide - used, len(so_far) + 2)}}", "dim")], []]
+    return body(run, look, title, lines, {0, len(lines) - 1}, width, height, wide, holding)
+
+
+def body(run, look, title, lines, gaps, width, height, wide, holding):
+    """What is under the bar or the picture: counts, and what is running."""
     for label, kinds in GROUPS:
         nodes = run.of_kind(*kinds)
         if not nodes:
             continue
-        shown += 1
         done = sum(n in run.done for n in nodes)
         row = [(f"  {label:<10}", None), (f"{done:>4}", "bold"), (f" of {len(nodes):<5}", "dim")]
-        room = wide - 23
-        if len(nodes) <= room:
-            gap = " " if len(nodes) * 2 <= room and look["cell"] == "■" else ""
-            row += [(look["cell" if n in run.done or n in run.running else "empty"] + gap, colour_of(run, n))
-                    for n in nodes]
+        room = wide - 21
+        if len(nodes) * 2 <= room:
+            row += [(look["cell" if n in run.done or n in run.running else "empty"] + " ",
+                     look.hue(i / len(nodes)) if colour_of(run, n) == "good" else colour_of(run, n))
+                    for i, n in enumerate(nodes)]
         else:
-            row += look.bar(done / len(nodes), max(room, 5), "good")
+            row += look.bar(done / len(nodes), max(room, 5), "good", plain=True)
         lines.append(row)
-    if not shown:
-        lines.append([(f"  {len(run.done)} of {run.total} done", None)])
-    rows, scanned = run.written()
-    if rows or scanned:
-        row = [(f"  {'Rows':<10}", None), (f"{count(rows):>4}", "bold"), (" written", "dim")] if rows else [("  ", None)]
-        lines.append(row + ([dot] if rows else []) * bool(scanned) + [(f"{size(scanned)} scanned", "dim")] * bool(scanned))
-    if run.failed or run.skipped:
-        lines.append([("  ", None), (f"{len(run.failed)} failed", "bad"), dot, (f"{len(run.skipped)} skipped", "dim")])
-    lines.append([])
+    if not run.order:
+        lines.append([(f"  {'Done':<10}", None), (f"{len(run.done):>4}", "bold"), (f" of {run.total}", "dim")])
+        if title.startswith("dbt build"):  # keep the space models and tests are about to need
+            lines.append([])
+    lines += [[(f"  {'So far':<10} ", None), *so_far_line(run, look)], []]
+    gaps.add(len(lines) - 1)
 
-    # Holding the run up first, then the longest going.
-    going = sorted(run.running, key=lambda n: (n != holding, run.running[n]))
-    room = max(1, height - len(lines) - 3)
-    name_w = min(max((len(short(n)) for n in going), default=0), max(12, wide - 48))
-    bar_w = max(6, min(24, wide - name_w - 40))
-    for n in going[:room]:
-        lines.append(running_row(run, look, n, n == holding and len(going) > 1, name_w, bar_w))
-    if len(going) > room:
-        lines.append([(f"    and {len(going) - room} more running", "dim")])
-    ahead = [n for n in run.order if n not in run.done and n not in run.running and kind(n) not in ("test", "unit_test")]
-    if ahead:
-        more = f" and {len(ahead) - 3} more" if len(ahead) > 3 else ""
-        lines.append([("    Next: " + ", ".join(short(n) for n in ahead[:3]) + more, "dim")])
-    return [cut(line, width - 1) for line in lines[: max(height - 1, 4)]]
+    # One row per thread, kept even while it is empty.
+    seats = max(1, min(run.threads, MOST_SEATS, (height - len(lines) - 4) // 2))
+    name_w = min(max((len(short(n)) for n in run.order if kind(n) not in TESTS), default=16), max(12, wide - 50))
+    name_w = max(name_w, 16)
+    bar_w = max(6, min(28, wide - name_w - 40))
+    everyone = run.seated()
+    going = [n for n in everyone if n]
+    shown = everyone[:seats]
+    if holding in going and holding not in shown:  # the one that matters is always on show
+        shown = (shown[:-1] if len(shown) >= seats else shown) + [holding]
+    lines.append([(f"  {look.word('Running now')}", "bold")] + [(f"   and {len(going) - sum(n is not None for n in shown)} more", "dim")]
+                 * (len(going) > sum(n is not None for n in shown)))
+    for i in range(seats):
+        n = shown[i] if i < len(shown) else None
+        lines.append(running_row(run, look, n, n == holding and len(going) > 1, name_w, bar_w) if n
+                     else [(f"  {look['dot']}", "dim")])
+    ahead = [n for n in run.order if n not in run.done and n not in run.running and kind(n) not in TESTS]
+    more = f" and {len(ahead) - 3} more" if len(ahead) > 3 else ""
+    lines.append([(f"  {look.word('Next')}  ", "dim"), (", ".join(short(n) for n in ahead[:3]) + more if ahead else "", "dim")]
+                 if ahead else [])
+    if len(lines) >= height:  # a tiny window: no spare lines, and the top matters most
+        lines = [x for i, x in enumerate(lines) if i not in gaps][: max(height - 1, 1)]
+    return [cut(line, width - 1) for line in lines]
+
+
+WIDEST, MOST_SEATS = 100, 8
+TESTS = ("test", "unit_test")
+
+
+def so_far_line(run, look):
+    rows, scanned = run.written()
+    parts = [(f"{count(rows)} rows", None)] * bool(rows) + [(f"{size(scanned)} scanned", None)] * bool(scanned)
+    parts += [(f"{len(run.failed)} failed", "bad")] * bool(run.failed)
+    parts += [(plural(len(run.warned), "warning"), "warn")] * bool(run.warned)
+    parts += [(f"{len(run.skipped)} skipped", "dim")] * bool(run.skipped)
+    if not parts:
+        return [("  no problems" if run.done else "  just started", "dim")]
+    out = [("  ", None)]
+    for i, part in enumerate(parts):
+        out += [(f"  {look['dot']}  ", "dim")] * bool(i) + [part]
+    return out
+
+
+def finished_list(log, look, width, room, back, can_scroll):
+    """The bottom of the screen: the last lines, or older ones when scrolled back."""
+    if room < 3:
+        return []
+    fits, wide = room - 2, min(width - 4, WIDEST)
+    back = max(0, min(back, len(log) - fits))
+    end = len(log) - back
+    first = max(0, end - fits)
+    side = f"t theme: {look.name}" if can_scroll and wide >= 60 else ""
+    if len(log) > fits:
+        keys = f"{look['up']}{look['down']} scroll" if can_scroll else ""
+        side = f"{first + 1} to {end} of {len(log)}   {f'{back} newer below' if back else keys}   {side}".rstrip()
+    head = look.word("Finished")
+    lines = [[], [(f"  {head}", "bold"), (f"{side:>{wide - len(head)}}", "warn" if back else "dim")]]
+    return [cut(line, width - 1) for line in lines + [shorten(flat(x), width - 1) for x in log[first:end]]]
+
+
+def shorten(line, width):
+    """Where a line is too long, drop the words "since last time" before the number."""
+    if sum(len(t) for t, _ in line) <= width:
+        return line
+    return [(t.replace(" since last time", ""), s) for t, s in line]
+
+
+def flat(line):
+    """dbt's own messages can hold colour codes and tabs, which would upset the layout."""
+    return [(re.sub(r"\x1b\[[0-9;]*m", "", t).expandtabs(4), s) for t, s in line]
 
 
 def colour_of(run, n):
@@ -182,17 +339,17 @@ def running_row(run, look, n, holding, name_w, bar_w):
 
 def result_line(run, look, node):
     """What scrolls by when a node ends. Passing tests stay quiet."""
-    wide = max((len(short(n)) for n in run.order if kind(n) not in ("test", "unit_test")), default=0)
+    wide = max((len(short(n)) for n in run.order if kind(n) not in TESTS), default=0)
     name = f"{short(node):<{min(wide, 48)}}"
     if node in run.failed:
         bad = run.facts.get(node, {}).get("failures")
         why = f"failed on {plural(bad, 'row')}" if bad and kind(node) == "test" else "failed"
         return [(f"  {look['no']} {name}  {why}", "bad")]
-    if node in run.skipped and kind(node) in ("test", "unit_test"):
+    if node in run.skipped and kind(node) in TESTS:
         return None  # the model it tests says enough
     if node in run.skipped:
         return [(f"  {look['skip']} {name}  skipped", "dim")]
-    if kind(node) in ("test", "unit_test"):
+    if kind(node) in TESTS:
         if node not in run.warned:
             return None
         return [(f"  ! {name}  warned about {plural(run.facts.get(node, {}).get('failures', 0), 'row')}", "warn")]
@@ -252,13 +409,20 @@ def timeline(spans, chain, look, width, times=None, limit=12):
         a, b = spans[n]
         first = min(int(a / end * bar_w), bar_w - 1)
         size = max(1, min(int(round((b - a) / end * bar_w)), bar_w - first))
-        lines.append([(f"  {fit(short(n), name_w):<{name_w}}  ", None), (look["track"] * first, "track"),
+        lines.append([(f"  {fit(short(n), name_w):<{name_w}}  ", None), (look.road(0, first, True), "track"),
                       (look["bar"] * size, "accent" if n in chain else "good"),
-                      (look["track"] * (bar_w - first - size), "track"),
+                      (look.road(0, bar_w - first - size, True), "track"),
                       (f" {took((times or {}).get(n, b - a)):>7}", "dim")])
     if len(spans) > len(rows):
         lines.append([(f"  The {len(rows)} longest of {len(spans)}.", "dim")])
     return [cut(line, width - 1) for line in lines]
+
+
+def ending(run, look, width):
+    """The theme's last picture, kept in the terminal."""
+    if not look.scene or width < 72 or run.stopped or not run.finished():
+        return []
+    return [[], *scenery(run, look, "", min(width - 1, 100), 9, over=True)]
 
 
 def summary(run, look, width):
@@ -289,32 +453,34 @@ def summary(run, look, width):
     else:  # dbt gave up early and has said why
         head = [("  ", None), (f"dbt stopped after {took(run.elapsed())}", "bold")]
         counts = [f"{len(run.done)} of {run.total} finished"]
-    lines = [[], [*head, *[(dot + c, "dim") for c in counts]]]
+    # Last, so it is right above the prompt when the run ends.
+    verdict = [*ending(run, look, width), [], [*head, *[(dot + c, "dim") for c in counts]]]
     if run.failed and not run.stopped:
-        lines.append([("  Once it is fixed, ", None), ("dbt retry", "accent"), (" picks up from here.", None)])
-    odd = run.odd()
+        verdict.append([("  Once it is fixed, ", None), ("dbt retry", "accent"), (" picks up from here.", None)])
+    look_at, odd = [], run.odd()
     if odd:
-        lines += [[], [("  Worth a look", "bold")]]
-        lines += [[("  ", None), (short(n), "warn"), (f" {why}.", None)] for n, why in odd[:8]]
+        look_at += [[], [("  Worth a look", "bold")]]
+        look_at += [[("  ", None), (short(n), "warn"), (f" {why}.", None)] for n, why in odd[:8]]
         if len(odd) > 8:
-            lines.append([(f"  and {len(odd) - 8} more", "dim")])
+            look_at.append([(f"  and {len(odd) - 8} more", "dim")])
+    lines, end = [], look_at + verdict
     if len(run.actual) < 2 or run.failed or run.stopped or not run.finished():
-        return [cut(line, width - 1) for line in lines] + [[]]
+        return [cut(line, width - 1) for line in end] + [[]]
     parents = {n: run.parents.get(n, set()) & run.actual.keys() for n in run.actual}
     _, chain = simulate(run.actual, parents, run.threads)
-    lines += [[], [("  Timeline", "bold"), ("   the run's length comes from the ", "dim"), ("orange", "accent"),
+    lines += [[], [("  Timeline", "bold"), ("   the run's length comes from the ", "dim"), (look.theme["orange"], "accent"),
                    (" ones", "dim")]]
     if not look.colour:
         lines[-1] = [("  Timeline", "bold")]
     lines.append([])
     lines += timeline(run.spans, set(chain), look, width, run.actual)
-    wins = best_speedups(run.actual, parents, run.threads) 
+    wins = best_speedups(run.actual, parents, run.threads)
     if wins:
         lines += [[], [("  To finish sooner, start here", "bold")]]
         for saved, node in wins:
             lines.append([("  Make ", None), (short(node), "accent"),
                           (f" twice as fast and the run ends about {took(saved)} sooner.", None)])
-    return [cut(line, width - 1) for line in lines] + [[]]
+    return [cut(line, width - 1) for line in lines + end] + [[]]
 
 
 def one_line(run):
@@ -329,75 +495,161 @@ def one_line(run):
 
 
 class Screen:
-    """Redraws in place on a terminal. In a log, one line every 30 seconds."""
+    """The terminal.
 
-    def __init__(self, out=None, live=None):
+    While models run, it borrows the whole window the way an editor does, so
+    nothing scrolls away under you. When the run ends it hands the window back
+    and prints the full list there, to keep. In a CI log it prints a line every
+    30 seconds instead.
+    """
+
+    def __init__(self, out=None, live=None, theme=None):
         self.out = out or sys.stdout
         if hasattr(self.out, "reconfigure"):
             self.out.reconfigure(errors="replace")
         self.live = (self.out.isatty() and os.environ.get("TERM") != "dumb") if live is None else live
         if self.live and os.name == "nt":
             os.system("")  # turns on colour codes in older Windows consoles
-        self.look = Look(self.out)
-        self.drawn, self.last, self.held, self.title = 0, time.monotonic(), [], None
+        self.look, self.keys = Look(self.out, theme or themes.current()), Keys()
+        self.last, self.title, self.waiting = 0.0, None, False
         self.spaced, self.shown = False, set()
+        self.full, self.log, self.back, self.drawn, self.drawn_size = False, [], 0, [], None
+        self.old_pause, self.room = None, 10
 
     def size(self):
         return shutil.get_terminal_size((100, 24))
 
-    def _erase(self):
-        return f"\x1b[{self.drawn}A\r\x1b[J" if self.drawn else ""
+    def write(self, text):
+        self.out.write(text)
+        self.out.flush()
 
     def line(self, line):
-        """Goes above the panel. Held until the next frame, so nothing flickers."""
-        self.held.append(self.look.paint(line))
-        if not self.live or not self.drawn:
-            self.flush()
+        if self.full:
+            self.log.append(line)
+            self.back += bool(self.back)  # stay on what you scrolled back to read
+        else:
+            self._clear_wait()
+            self.write(self.look.paint(line) + "\n")
 
     def text(self, text):
         self.line([(text, None)])
 
-    def flush(self):
-        if self.held or self.drawn:
-            self.out.write(self._erase() + "".join(x + "\n" for x in self.held))
-            self.drawn, self.held = 0, []
-        self.out.flush()
-
-    def frame(self, lines):
-        """One write per frame, with the cursor hidden, so it holds still."""
-        body = "".join(x + "\n" for x in self.held) + "".join(self.look.paint(x) + "\n" for x in lines)
-        self.out.write("\x1b[?2026h\x1b[?25l" + self._erase() + body + "\x1b[?2026l")
-        self.out.flush()
-        self.drawn, self.held = len(lines), []
-        self.look.tick += 1
-
     def wait(self, message):
-        if self.live and time.monotonic() - self.last >= 0.1:
-            self.last = time.monotonic()
-            self.frame([[("  ", None), (self.look.spin(), "accent"), (f" {message}", "dim")]])
-
-    def draw(self, run, title):
+        """A spinner on one line, before there is anything to show."""
         now = time.monotonic()
-        if now - self.last < (0.1 if self.live else 30):
+        if self.live and not self.full and now - self.last >= 0.1:
+            self.last, self.waiting = now, True
+            self.look.tick += 1
+            row = [("  ", None), (self.look.spin(), "accent"), (f" {message}", "dim")]
+            self.write("\x1b[?25l\r" + self.look.paint(cut(row, self.size().columns - 1)) + "\x1b[K")
+
+    def _clear_wait(self):
+        if self.waiting:
+            self.waiting = False
+            self.write("\r\x1b[K\x1b[?25h")
+
+    def open(self):
+        """Take the window: 1049 is a second screen, 1007 sends the wheel as arrow
+        keys, and 7 off stops long lines from wrapping."""
+        self._clear_wait()
+        self.full, self.drawn = True, []
+        self.keys.start()
+        if hasattr(signal, "SIGTSTP") and threading.current_thread() is threading.main_thread():
+            self.old_pause = signal.signal(signal.SIGTSTP, self.pause)
+        self.write("\x1b[?1049h\x1b[?1007h\x1b[?7l\x1b[?25l\x1b[2J")
+
+    def leave(self):
+        """Give the window back as it was."""
+        if self.full:
+            self.full = False
+            self.keys.stop()
+            if self.old_pause is not None:
+                signal.signal(signal.SIGTSTP, self.old_pause)
+                self.old_pause = None
+            self.write("\x1b[?7h\x1b[?1007l\x1b[?1049l\x1b[?25h")
+
+    def pace(self):
+        """Seconds between frames: smooth for a scene, lighter over SSH, calm without one."""
+        return 0.1 if not self.look.scene else 0.2 if "SSH_CONNECTION" in os.environ else 1 / 15
+
+    def pause(self, _number, _frame):
+        """Ctrl+Z: hand the window back, sleep, and take it again after fg."""
+        self.leave()
+        os.kill(os.getpid(), signal.SIGSTOP)
+        self.open()
+
+    def draw(self, run, title, note=None):
+        now = time.monotonic()
+        if not self.live:
+            if now - (self.last or run.started_at) >= 30:
+                self.last = now
+                self.text(one_line(run))
             return
+        if not self.full:
+            self.open()
+        columns, rows = self.size()
+        moved = self.scroll(self.keys.read(), self.room)  # first, since it may change the theme
+        if not moved and now - self.last < self.pace() and self.drawn:
+            return
+        top = panel(run, self.look, title, columns, rows, note)[: rows - 1]
+        self.room = rows - len(top) - 2
+        self.scroll([], self.room)
         self.last = now
-        if self.live:
-            size = self.size()
-            self.frame(panel(run, self.look, title, size.columns, size.lines))
-            self.name_tab(f"{int(run.furthest * 100)}% {title}" if not run.can_estimate()
-                          else f"{clock(run.left()[0])} left, {title}")
-        else:
-            self.text(one_line(run))
+        self.look.tick += 1
+        lines = top + finished_list(self.log, self.look, columns, rows - len(top), self.back, self.keys.on)
+        self.show(lines, (columns, rows))
+        self.name_tab(f"{int(run.furthest * 100)}% {title}" if not run.can_estimate()
+                      else f"{clock(run.steady_left())} left, {title}")
+
+    def scroll(self, moves, fits):
+        most, was = max(0, len(self.log) - fits), self.back
+        for move in moves:
+            if move == "theme":
+                self.look.wear(themes.after(self.look.name))
+                try:
+                    themes.save(self.look.name)  # the next run looks the same
+                except OSError:
+                    pass
+                was = None  # draw it now
+                continue
+            step = {"up": 1, "down": -1, "page up": fits - 1, "page down": 1 - fits, "top": most, "bottom": -most}
+            self.back = max(0, min(self.back + step[move], most))
+        self.back = min(self.back, most)
+        return self.back != was
+
+    def show(self, lines, size):
+        """Write only the lines that changed, so a still screen is truly still."""
+        if self.look.back:  # the theme's background fills the window
+            lines = lines + [[]] * (size[1] - len(lines))
+        painted = [self.look.paint(line, size[0]) for line in lines]
+        out = ""
+        if size != self.drawn_size:
+            self.drawn, self.drawn_size, out = [], size, "\x1b[2J"
+        for i in range(max(len(painted), len(self.drawn))):
+            new = painted[i] if i < len(painted) else ""
+            if i >= len(self.drawn) or new != self.drawn[i]:
+                out += f"\x1b[{i + 1};1H{new}\x1b[K"
+        self.drawn = painted
+        if out:
+            self.write("\x1b[?2026h" + out + "\x1b[?2026l")
 
     def name_tab(self, name):
         """The countdown in the tab's title, for when you are in another one."""
         if name != self.title:
             # 22 and 23 save the title the tab had and put it back
-            self.out.write(("" if self.title else "\x1b[22;2t") + f"\x1b]2;{name}\x07")
+            self.write(("" if self.title else "\x1b[22;2t") + f"\x1b]2;{name}\x07")
             self.title = name
 
+    def finish(self):
+        """Back to the normal screen, with everything that was listed."""
+        self._clear_wait()
+        if self.full:
+            self.leave()
+            self.write("".join(self.look.paint(x) + "\n" for x in self.log))
+            self.log = []
+
     def close(self):
-        self.flush()
-        if self.live:
-            self.out.write("\x1b[?25h" + ("\x1b[23;2t" if self.title else ""))
-            self.out.flush()
+        self.finish()
+        if self.title:
+            self.write("\x1b[23;2t")
+            self.title = None

@@ -69,6 +69,20 @@ def play(screen, threads=4):
         line = None if starts else result_line(run, screen.look, node)
         if line:
             screen.line(line)
-    screen.flush()
+    end = time.monotonic() + 1.5  # dbt takes about this long to say goodbye
+    while screen.live and time.monotonic() < end:
+        screen.draw(run, "dbt build")
+        time.sleep(0.02)
+    screen.finish()
     for line in summary(run, screen.look, screen.size().columns):
         screen.line(line)
+
+
+def moment(look):
+    """A run half way through, to show what a theme looks like."""
+    from .scenes import Moment
+    order = list(MODELS)
+    graph = {"order": order, "key": 1, "parents": {m: MODELS[m][1] for m in order},
+             "state": lambda n: "done" if order.index(n) < 11 else "run" if order.index(n) < 14 else "wait"}
+    return Moment(0.55, "9s", f"{look.name}   {look.theme['about']}", "", ("left", ""), [(0, 0.7), (1, 0.3), (2, 0.9)],
+                  done=11, graph=graph)

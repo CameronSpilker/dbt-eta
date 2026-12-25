@@ -44,4 +44,7 @@ not real ones, so nothing is learned from them.
 | `facts.py` | What the warehouse said: rows, bytes and failures |
 | `history.py` | The saved times and row counts |
 | `display.py` | Everything drawn on the screen |
+| `themes.py` | Colours and words for each theme |
+| `scenes.py` | The animated art: rocket, unicorn and lineage |
+| `keys.py` | Arrow keys, and `t` for the next theme |
 | `cli.py` | Runs dbt and reads its JSON log |

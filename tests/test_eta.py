@@ -146,7 +146,7 @@ def test_no_code_that_could_reach_the_network():
     import ast
     import pathlib
     import dbt_eta
-    allowed = {"ast", "datetime", "hashlib", "heapq", "json", "os", "pathlib", "queue", "random", "shutil",
+    allowed = {"ast", "datetime", "hashlib", "heapq", "json", "os", "pathlib", "math", "queue", "random", "select", "termios", "msvcrt", "shutil",
                "re", "signal", "statistics", "subprocess", "sys", "tempfile", "threading", "time"}
     for file in pathlib.Path(dbt_eta.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
@@ -232,3 +232,185 @@ def test_dbt_v2_starts_without_saying_so():
     run.handle(event("LogStartLine", "a", total=2))
     run.handle(event("LogStartLine", "b", total=2))
     assert run.begun and run.total == 2 and run.threads == 2 and run.left()[0] == 10
+
+
+def test_the_panel_never_changes_height():
+    run, now = half_done()
+    heights = {len(picture(run))}
+    for n in ("model.p.m3", "model.p.m4"):
+        now[0] += 5
+        run.handle(event("LogModelResult", n, execution_time=5, status="error"))
+        heights.add(len(picture(run)))
+    run.handle(event("SkippingDetails", "model.p.m5", status="skipped"))
+    heights.add(len(picture(run)))
+    assert len(heights) == 1
+
+
+def test_running_models_keep_their_row():
+    run, _ = half_done()
+    row = {n: i for i, n in enumerate(run.seats) if n}
+    run.handle(event("LogModelResult", "model.p.m3", execution_time=1))
+    run.handle(event("LogStartLine", "model.p.m5"))
+    assert run.seats[row["model.p.m4"]] == "model.p.m4" and run.seats[row["model.p.m3"]] == "model.p.m5"
+
+
+def test_countdown_ticks_and_ignores_small_changes():
+    now = [0.0]
+    run = Run({"a": set()}, {"a": 60}, set(), clock=lambda: now[0])
+    guess = [60.0]
+    run.left = lambda: (guess[0], "a")
+    assert run.steady_left() == 60
+    now[0], guess[0] = 10, 52  # would have jumped from 50 to 52
+    assert run.steady_left() == 50
+    guess[0] = 90  # really changed
+    assert run.steady_left() == 90
+
+
+def test_finished_list_scrolls():
+    from io import StringIO
+    from dbt_eta.display import Look, Screen, finished_list
+    log = [[(f"line {i}", None)] for i in range(50)]
+    text = lambda back: ["".join(t for t, _ in x) for x in finished_list(log, Look(StringIO()), 80, 12, back, True)]
+    assert text(0)[-1] == "line 49" and text(0)[2] == "line 40" and "41 to 50 of 50" in text(0)[1]
+    assert text(10)[-1] == "line 39" and "10 newer below" in text(10)[1]
+    assert text(999)[2] == "line 0"
+    screen = Screen(StringIO(), live=True)
+    screen.log = log
+    screen.scroll(["up", "up", "down"], 10)
+    assert screen.back == 1
+    screen.scroll(["top"], 10)
+    assert screen.back == 40
+    screen.scroll(["bottom"], 10)
+    assert screen.back == 0
+
+
+def test_keys():
+    from dbt_eta.keys import moves
+    assert moves("\x1b[A\x1bOB\x1b[5~\x1b[6~\x1b[H\x1b[Fjk") == \
+        ["up", "down", "page up", "page down", "top", "bottom", "down", "up"]
+    assert moves("xyz\x1b[200~") == [] and moves("t") == ["theme"]
+
+
+def test_a_still_screen_writes_nothing():
+    from io import StringIO
+    from dbt_eta.display import Screen
+    out = StringIO()
+    screen = Screen(out, live=True)
+    screen.show([[("a", None)], [("b", None)]], (80, 24))
+    before = out.getvalue()
+    screen.show([[("a", None)], [("b", None)]], (80, 24))
+    assert out.getvalue() == before
+    screen.show([[("a", None)], [("c", None)]], (80, 24))
+    assert "\x1b[2;1Hc" in out.getvalue()[len(before):] and "a" not in out.getvalue()[len(before):]
+
+
+def test_quick_tests_do_not_flicker_and_the_holder_does_not_hop():
+    now = [0.0]
+    run = Run({"model.p.a": set(), "model.p.b": set(), "test.p.t": set()},
+              {"model.p.a": 9, "model.p.b": 9, "test.p.t": 1}, set(), clock=lambda: now[0])
+    for n in ("model.p.a", "model.p.b", "test.p.t"):
+        run.handle(event("LogStartLine", n))
+    assert run.seated() == ["model.p.a", "model.p.b"]
+    who = ["model.p.a"]
+    run.left = lambda: (9, who[0])
+    assert run.steady_holder() == "model.p.a"
+    who[0], now[0] = "model.p.b", 2.0
+    assert run.steady_holder() == "model.p.a" and "test.p.t" in run.seated()
+    now[0] = 3.1
+    assert run.steady_holder() == "model.p.b"
+
+
+class Terminal:
+    """Enough of a terminal for the art to be drawn on."""
+    encoding = "utf-8"
+
+    def __init__(self):
+        self.said = ""
+
+    def isatty(self):
+        return True
+
+    def write(self, text):
+        self.said += text
+
+    def flush(self):
+        pass
+
+
+def test_themes_change_the_look_and_never_the_layout(monkeypatch):
+    from dbt_eta import themes
+    from dbt_eta.display import Look, finished_list, panel, summary
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    for deep in ("truecolor", ""):
+        monkeypatch.setenv("COLORTERM", deep)
+        for name in themes.THEMES:
+            look = Look(Terminal(), name)
+            assert bool(look.scene) == (name != "basic")
+            for share in (0, 0.01, 0.5, 0.99, 1):
+                for width in (1, 6, 10, 28, 90):
+                    assert sum(len(t) for t, _ in look.bar(share, width)) == width
+            for width, height in ((72, 24), (100, 30), (240, 70)):
+                run, now = half_done()
+                heights = set()
+                for node, how in ((None, None), ("model.p.m3", "error"), ("model.p.m4", "success")):
+                    if node:
+                        now[0] += 3
+                        run.handle(event("LogModelResult", node, execution_time=3, status=how))
+                    lines = panel(run, look, "dbt build", width, height)
+                    heights.add(len(lines))
+                    lines += finished_list([[("m1", None)]], look, width, height - len(lines), 0, True)
+                    assert len(lines) <= height
+                    for line in lines:
+                        assert sum(len(t) for t, _ in line) <= width
+                        assert all(ord(c) < 0x1F000 for t, _ in line for c in t)  # emoji are two columns wide
+                        look.paint(line, width)
+                assert len(heights) == 1
+            assert summary(run, look, 100)
+
+
+def test_scenes_draw_at_any_size_and_any_point():
+    from dbt_eta.scenes import SCENES, Moment
+    names = [f"m{i}" for i in range(200)]
+    graph = {"order": names, "key": 1, "state": lambda n: ("done", "run", "wait", "bad", "skip")[int(n[1:]) % 5],
+             "parents": {n: names[max(0, i - 9):i:4] for i, n in enumerate(names)}}
+    for scene in SCENES.values():
+        for w, rows in ((71, 9), (100, 13), (300, 13)):
+            for share, big, over, failed, g in ((0, "2h 05m", False, 0, None), (0.5, "12m 30s", False, 1, graph),
+                                                (1, "0s", True, 0, graph), (0.7, "59s", True, 2, graph)):
+                m = Moment(share, big, "dbt build", "x", ("left", "done near 12:44 PM"), [(0, 0), (9, 3.0)], 5, failed, over, g)
+                lines = scene().draw(w, rows, m, 1234.5)
+                assert len(lines) == rows and all(sum(len(t) for t, _ in line) == w for line in lines)
+
+
+def test_changing_theme_in_the_middle_of_a_run(tmp_path, monkeypatch):
+    from dbt_eta import themes
+    from dbt_eta.display import Screen
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("DBT_ETA_THEME", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    run, _ = half_done()
+    screen = Screen(Terminal(), live=True)
+    monkeypatch.setattr(screen.keys, "start", lambda: None)
+    monkeypatch.setattr(screen.keys, "read", lambda: ["theme"])
+    seen = []
+    for _ in range(9):
+        screen.draw(run, "dbt build")
+        seen.append(screen.look.name)
+    screen.close()
+    assert set(seen) == set(themes.THEMES) and themes.current() == seen[-1]
+
+
+def test_choosing_a_theme(tmp_path, monkeypatch, capsys):
+    from dbt_eta import cli, themes
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("DBT_ETA_THEME", raising=False)
+    assert themes.current() == "basic"
+    assert cli.main(["theme", "space"]) == 0 and themes.current() == "space"
+    assert cli.main(["theme", "nope"]) == 2 and themes.current() == "space"
+    assert cli.main(["theme"]) == 0 and "space" in capsys.readouterr().out
+    monkeypatch.setenv("DBT_ETA_THEME", "dbt")
+    assert themes.current() == "dbt"
+    names = ["basic"]
+    for _ in themes.THEMES:
+        names.append(themes.after(names[-1]))
+    assert names[-1] == "basic" and set(names) == set(themes.THEMES)

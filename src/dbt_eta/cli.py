@@ -12,8 +12,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, args, demo
-from .display import Screen, clock, result_line, short, summary, timeline
+from . import __version__, args, demo, themes
+from .display import Screen, clock, cut, result_line, short, summary, timeline
 from .history import History, cache_path, kind
 from .run import Run
 from .schedule import add_test_edges, play_out, selected_parents
@@ -23,6 +23,7 @@ USAGE = """Use dbt-eta in place of dbt:
   dbt-eta build -s +orders            run it, with the time left
   dbt-eta estimate build -s +orders   show how long it would take, and stop
   dbt-eta demo                        see it work, no dbt needed
+  dbt-eta theme                       see the themes, or pick one: dbt-eta theme space
   dbt-eta forget                      delete what is saved for this project
 
   --all-logs   also show every line dbt prints
@@ -152,18 +153,16 @@ def stream(dbt, argv, run, screen, title, everything, planner, history):
                 show(line.rstrip("\n"), run, screen, everything, stopping)
             except queue.Empty:
                 pass
-            if stopping:
-                screen.wait("Stopping dbt")
-            elif run.begun:
-                screen.draw(run, title)
+            if run.begun:
+                screen.draw(run, title, "Stopping dbt" if stopping else None)
             else:
-                screen.wait("Starting dbt")
+                screen.wait("Stopping dbt" if stopping else "Starting dbt")
         if planner:  # a run so short that it beat its own plan
             planner.join(10)
             if planner.result and not stopping:
                 run.plan(planner.result, *history.estimate(planner.result))
                 run.first_guess = None
-        screen.flush()
+        screen.finish()
         code = child.wait()
         return code if code >= 0 else 128 - code  # as a shell reports a signal
     finally:
@@ -217,6 +216,8 @@ def main(argv):
     if argv == ["--version"]:
         print(f"dbt-eta {__version__}")
         return 0
+    if argv[0] in {"theme", "themes"}:
+        return choose_theme(argv[1:])
     screen = Screen()
     try:
         if argv == ["demo"]:
@@ -225,6 +226,37 @@ def main(argv):
         return with_dbt(argv, screen)
     finally:
         screen.close()
+
+
+def choose_theme(wanted):
+    if wanted and wanted[0] not in themes.THEMES:
+        print(f"There is no {wanted[0]} theme. Pick one of: {', '.join(themes.THEMES)}", file=sys.stderr)
+        return 2
+    if wanted:
+        try:
+            themes.save(wanted[0])
+        except OSError as e:
+            print(f"dbt-eta could not save that: {e}", file=sys.stderr)
+            return 1
+    now, screen = themes.current(), Screen()
+    if wanted and now != wanted[0]:
+        print(f"Saved, but DBT_ETA_THEME is set to {now}, and that comes first.", file=sys.stderr)
+    columns = min(screen.size().columns - 1, 100)
+    for name in wanted[:1] or themes.THEMES:
+        look = screen.look
+        look.wear(name)
+        screen.line([])
+        if look.scene and columns >= 71:
+            for line in look.scene.draw(columns, 9, demo.moment(look), 4.2):
+                screen.line(line)
+            continue
+        row = [(f"  {name:<9}", "bold"), *look.bar(0.6, 30), (f"  {look.theme['about']}", "dim")]
+        screen.line(cut(row, columns))
+    screen.line([])
+    screen.text("  Yours from now on. Try it: dbt-eta demo" if wanted else
+                f"  You have {now}. Pick another: dbt-eta theme space. Or press t during a run.")
+    screen.line([])
+    return 0
 
 
 def with_dbt(argv, screen):
@@ -263,7 +295,6 @@ def with_dbt(argv, screen):
         while planner.is_alive():
             screen.wait("Planning the run")
             planner.join(0.1)
-        screen.flush()
         run.plan(planner.result, *history.estimate(planner.result))
         return say_estimate(run, screen)
 
