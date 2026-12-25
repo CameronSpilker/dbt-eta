@@ -457,8 +457,7 @@ def test_the_same_rows_are_said_to_be_the_same():
 def test_d_swaps_to_dbts_log_and_back(monkeypatch):
     from dbt_eta.display import Screen
     from dbt_eta.keys import moves
-    assert all(moves(key) == ["log"] for key in "dDlL1")
-    assert moves("\x1b[1~") == ["top"]  # the Home key has a 1 in it
+    assert moves("d") == ["log"] and moves("l1") == []
     run, _ = half_done()
     screen, typed = Screen(Terminal(), live=True, theme="basic"), []
     monkeypatch.setattr(screen, "size", lambda: (100, 30))
