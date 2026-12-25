@@ -23,11 +23,12 @@ def read(event_data):
         rows = whole(said.get("rows_affected"))
         # "SUCCESS 1" from older Snowflake connectors and "SUCCESS 0" from dbt v2
         # mean it worked, not how many rows there are.
-        if said.get("code") == "SUCCESS" and new is None and rows in (0, 1):
+        if said.get("code") == "SUCCESS" and rows in (0, 1):
             rows = None
+        if new is not None or changed is not None:  # Snowflake's own counts, right even at zero
+            rows = (new or 0) + (changed or 0)
         if how != "table" and (new or changed or gone):
             facts.update(new=new or 0, changed=changed or 0, gone=gone or 0)
-            rows = (new or 0) + (changed or 0)
         if rows is not None:
             facts["rows"] = rows
     if whole(said.get("bytes_processed")):
@@ -35,6 +36,15 @@ def read(event_data):
     if whole(result.get("num_failures")):
         facts["failures"] = whole(result["num_failures"])
     return facts
+
+
+def why_no_rows(adapter, version):
+    """What it would take to see row counts, when no table came with one."""
+    if adapter == "snowflake":
+        return f"dbt-snowflake {version} does not report them for tables. 1.11.2 and newer do."
+    if adapter == "duckdb":
+        return "dbt gets them from DuckDB only with dbt-duckdb 1.12 and duckdb 2, or newer."
+    return "dbt did not report any for this warehouse."
 
 
 def count(n):

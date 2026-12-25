@@ -423,3 +423,142 @@ def test_themes_stay_a_surprise_until_found():
     said = {name: "".join(t for line in finished_list([], Look(Terminal(), name), 100, 10, 0, True) for t, _ in line)
             for name in ("basic", "space")}
     assert "theme" not in said["basic"] and "t theme: space" in said["space"]
+
+
+def test_row_counts_from_snowflake_are_right_at_zero():
+    # dbt-snowflake 1.11.2 and newer. Its rows_affected stays 1 for an empty table.
+    stats = dict(code="SUCCESS", rows_updated=0, rows_deleted=0)
+    assert finished("table", rows_affected=1, rows_inserted=0, **stats)["rows"] == 0
+    assert finished("table", rows_affected=1, rows_inserted=1, **stats)["rows"] == 1
+    assert finished("table", rows_affected=500, rows_inserted=500, **stats) == {"how": "table", "rows": 500}
+    assert "rows" not in finished("table", code="SUCCESS", rows_affected=1, rows_inserted=None)
+
+
+def test_says_why_there_are_no_row_counts():
+    def ended(adapter, **said):
+        run = Run({"model.p.a": set()}, {"model.p.a": 1}, set(), clock=lambda: 0.0)
+        run.handle({"info": {"name": "AdapterRegistered"}, "data": {"adapter_name": adapter, "adapter_version": "=1.11.0"}})
+        run.handle(event("LogStartLine", "model.p.a", total=1))
+        run.handle(event("LogModelResult", "model.p.a", execution_time=1))
+        run.handle({"info": {"name": "NodeFinished"}, "data": {
+            "node_info": {"unique_id": "model.p.a", "materialized": "table"}, "run_result": {"adapter_response": said}}})
+        return run.no_rows()
+    assert "dbt-snowflake 1.11.0" in ended("snowflake", code="SUCCESS", rows_affected=1)
+    assert "duckdb 2" in ended("duckdb") and "this warehouse" in ended("databricks")
+    assert ended("duckdb", rows_affected=0) is None
+
+
+def test_the_same_rows_are_said_to_be_the_same():
+    from dbt_eta.display import rows_of
+    said = lambda before: "".join(t for t, _ in rows_of({"how": "table", "rows": 5}, before))
+    assert "same as last time" in said(5) and "+1 since" in said(4) and "last time" not in said(None)
+
+
+def test_d_swaps_to_dbts_log_and_back(monkeypatch):
+    from dbt_eta.display import Screen
+    from dbt_eta.keys import moves
+    assert moves("d") == ["log"] and moves("l1") == []
+    run, _ = half_done()
+    screen, typed = Screen(Terminal(), live=True, theme="basic"), []
+    monkeypatch.setattr(screen, "size", lambda: (100, 30))
+    monkeypatch.setattr(screen.keys, "start", lambda: None)
+    monkeypatch.setattr(screen.keys, "read", lambda: [typed.pop()] if typed else [])
+    screen.draw(run, "dbt build")
+    screen.line([("ours", None)])
+    for i in range(50):
+        screen.heard("12:00:00", f"{i} of 50 OK created [\x1b[32mSUCCESS\x1b[0m]")
+
+    def shown(key):
+        typed.append(key)
+        screen.draw(run, "dbt build")
+        return "\n".join(screen.drawn)
+    assert "49 of 50" in shown("log") and "ours" not in shown("up")
+    assert screen.back == 1
+    screen.heard("12:00:00", "one more")
+    assert screen.back == 2  # stay on what was being read
+    assert "ours" in shown("log") and "of 50 OK" not in "\n".join(screen.drawn)
+    shown("log")
+    screen.out.said = ""
+    screen.close()
+    assert "49 of 50" in screen.out.said and "ours" not in screen.out.said  # keeps the one on show
+
+
+def test_dbts_last_run_is_read_from_its_own_log(tmp_path):
+    from dbt_eta.cli import last_log
+    assert last_log(tmp_path, []) == []
+    rule = "=" * 30
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "dbt.log").write_text(
+        f"{rule} 20:00:00.000001 | aaa {rule}\n20:00:00.1 [info ] [MainThread]: 1 of 1 START old\n"
+        f"{rule} 20:01:00.000001 | bbb {rule}\n"
+        "\x1b[0m20:01:00.1 [info ] [MainThread]: Concurrency: 4 threads\n"
+        "20:01:00.2 [debug] [Thread-1 (]: On model.p.a: create table a\n  as (select secret)\n"
+        "20:01:01.3 [error] [Thread-1 (]:   Runtime Error\n  line two\n"
+        f"{rule} 20:02:00.000001 | ccc {rule}\n20:02:00.1 [info ] [MainThread]: Installing dbt_utils\n")
+    assert last_log(tmp_path, []) == ["20:01:00  Concurrency: 4 threads", "20:01:01    Runtime Error", "  line two"]
+
+
+def test_swapping_views_after_the_run(monkeypatch):
+    from dbt_eta import display
+    monkeypatch.setattr(display.time, "sleep", lambda _: None)
+
+    def ended(*typed):
+        typed = list(typed)
+        screen = display.Screen(Terminal(), live=True, theme="basic")
+        monkeypatch.setattr(screen, "size", lambda: (100, 30))
+        monkeypatch.setattr(screen.keys, "start", lambda: setattr(screen.keys, "on", True))
+
+        def read():
+            screen.keys.pressed = bool(typed)
+            return typed.pop(0) if typed else []
+        monkeypatch.setattr(screen.keys, "read", read)
+        screen.ours = [[("ours", None)]]
+        screen.heard("12:00:00", "theirs")
+        screen.linger("dbt build", [[("the ending", None)]], seconds=0.05)
+        assert not screen.full and not screen.keys.on
+        return screen.out.said
+    assert "theirs" not in ended() and "theirs" not in ended([])  # nothing pressed, or some other key
+    assert "theirs" in ended(["log"], ["quit"]) and "the ending" not in ended(["log"], ["quit"])
+    both = ended(["log"], ["log"], ["quit"])
+    assert both.index("theirs") < both.index("ours") < both.index("the ending")
+
+
+def test_quit_does_nothing_during_a_run():
+    from dbt_eta.display import Screen
+    from dbt_eta.keys import moves
+    assert moves("q") == moves("\r") == moves("\x1b") == ["quit"]
+    screen = Screen(Terminal(), live=True)
+    assert screen.scroll(["quit"], 10) is False
+
+
+def test_long_lines_in_dbts_log_wrap(monkeypatch):
+    from dbt_eta.display import Screen, in_colour, wrap
+    message = "20:00:00  " + "x" * 200 + "\x1b[31mTHE END\x1b[0m"
+    rows = wrap(in_colour(message), 59)
+    assert all(sum(len(t) for t, _ in row) <= 59 for row in rows)
+    assert "".join(t for row in rows for t, _ in row if t.strip()) == "20:00:00  " + "x" * 200 + "THE END"
+    assert wrap([], 59) == [[]] and wrap(in_colour("x" * 59), 59) == [[("x" * 59, None)]]
+    assert len(wrap(in_colour("x" * 30), 1)) == 30
+    screen, columns = Screen(Terminal(), live=True), [60]
+    monkeypatch.setattr(screen, "size", lambda: (columns[0], 20))
+    screen.heard("20:00:00", "y" * 100)
+    assert len(screen.dbt_rows()) == 3
+    screen.heard("20:00:00", "z")
+    assert len(screen.dbt_rows()) == 4
+    screen.plain, screen.back = True, 2
+    screen.heard("20:00:00", "y" * 100)
+    assert screen.back == 5  # held in place by rows, not by lines
+    columns[0] = 200
+    assert len(screen.dbt_rows()) == 3
+
+
+def test_a_run_that_ends_on_dbts_log_swaps_to_ours_first(monkeypatch):
+    from dbt_eta.display import Screen
+    screen, typed = Screen(Terminal(), live=True, theme="basic"), [["log"], ["quit"]]
+    monkeypatch.setattr(screen, "size", lambda: (100, 30))
+    monkeypatch.setattr(screen.keys, "start", lambda: setattr(screen.keys, "on", True))
+    monkeypatch.setattr(screen.keys, "read", lambda: typed.pop(0))
+    screen.heard("12:00:00", "theirs")
+    screen.ours, screen.plain = [[("ours", None)]], True
+    screen.linger("dbt build", [])
+    assert "swap to dbt-eta's view" in screen.out.said and "theirs" not in screen.out.said and "ours" in screen.out.said

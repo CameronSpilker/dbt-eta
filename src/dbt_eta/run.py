@@ -17,7 +17,7 @@ class Run:
         self._left, self.stopped, self.threads_told = None, False, False
         self.seats, self._ends, self._holder, self._rival = [], None, None, None
         self._graph = None
-        self.planned = False
+        self.planned, self.adapter = False, ("", "")
         self.plan(parents, estimates, guessed)
 
     def plan(self, parents, estimates, guessed):
@@ -42,6 +42,8 @@ class Run:
             self.threads = data.get("num_threads") or self.threads
             self.threads_told = True
             self.total = data.get("node_count") or self.total
+        elif name == "AdapterRegistered":
+            self.adapter = (data.get("adapter_name") or "", str(data.get("adapter_version") or "").lstrip("="))
         elif not node or "Batch" in name:
             return
         elif name == "LogStartLine":
@@ -112,6 +114,13 @@ class Run:
         """Rows and bytes so far, over every node that reported them."""
         return (sum(f.get("rows", 0) for f in self.facts.values()),
                 sum(f.get("bytes", 0) for f in self.facts.values()))
+
+    def no_rows(self):
+        """Why no table came with a row count, or None when one did."""
+        tables = [f for n, f in self.facts.items() if n in self.actual and f.get("how") == "table"]
+        if tables and not any("rows" in f for f in tables):
+            return facts.why_no_rows(*self.adapter)
+        return None
 
     def odd(self):
         """Tables worth a look, as (node, what is odd)."""

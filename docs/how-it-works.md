@@ -35,6 +35,12 @@ drops the rest unread. A table is worth a look when it came out empty or with
 less than half the rows it had last time. Runs with `--empty` or `--sample` are
 not real ones, so nothing is learned from them.
 
+## dbt's log
+
+The log behind `d` is the same lines dbt would have printed, kept in memory for
+the run. `dbt-eta log` reads them back from dbt's own `logs/dbt.log`, leaving out the
+debug lines, so dbt-eta saves no copy.
+
 ## The code
 
 | File | Does |
@@ -45,5 +51,5 @@ not real ones, so nothing is learned from them.
 | `history.py` | The saved times and row counts |
 | `display.py` | Everything drawn on the screen |
 | `themes.py`, `scenes.py` | Colours and drawing |
-| `keys.py` | Reading the arrow keys |
+| `keys.py` | Reading the keyboard |
 | `cli.py` | Runs dbt and reads its JSON log |

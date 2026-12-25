@@ -4,14 +4,15 @@ import re
 import sys
 
 MOVES = {"A": "up", "B": "down", "5~": "page up", "6~": "page down", "H": "top", "F": "bottom", "1~": "top",
-         "4~": "bottom", "k": "up", "j": "down", "b": "page up", " ": "page down", "g": "top", "G": "bottom", "t": "theme"}
+         "4~": "bottom", "k": "up", "j": "down", "b": "page up", " ": "page down", "g": "top", "G": "bottom", "t": "theme",
+         "d": "log", "q": "quit", "\r": "quit", "\n": "quit"}
 WINDOWS = {"H": "up", "P": "down", "I": "page up", "Q": "page down", "G": "top", "O": "bottom"}
 
 
 def moves(text):
     """Turn what was typed into moves. The mouse wheel arrives as arrow keys."""
-    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGt ])", text)
-    return [MOVES[a or b] for a, b in found if (a or b) in MOVES]
+    found = re.findall(r"\x1b[\[O](\d*~|[A-Z])|([kjbgGtdq\r\n ])", text)
+    return ["quit"] if text == "\x1b" else [MOVES[a or b] for a, b in found if (a or b) in MOVES]
 
 
 class Keys:
@@ -19,6 +20,7 @@ class Keys:
 
     def __init__(self):
         self.on, self.saved = False, None
+        self.pressed = False  # whether the last read found any key at all
 
     def start(self):
         try:
@@ -40,19 +42,22 @@ class Keys:
             self.on = False
 
     def read(self):
+        self.pressed = False
         if not self.on:
             return []
         if os.name == "nt":
             import msvcrt
             out = []
             while msvcrt.kbhit():
-                key = msvcrt.getwch()
+                key, self.pressed = msvcrt.getwch(), True
                 out += [WINDOWS.get(msvcrt.getwch())] if key in "\x00\xe0" else moves(key)
             return [m for m in out if m]
         import select
         try:
             if select.select([self.fd], [], [], 0)[0]:
-                return moves(os.read(self.fd, 4096).decode("ascii", "ignore"))
+                typed = os.read(self.fd, 4096)
+                self.pressed = True
+                return moves(typed.decode("ascii", "ignore"))
         except OSError:
             self.on = False
         return []
