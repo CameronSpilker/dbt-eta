@@ -91,8 +91,7 @@ the whole run takes, and the last lines say what speeding each one up would save
 
 ![A failed run: the error, how to pick up again, and a table that came out empty](docs/failed.png)
 
-The error is the last thing on the screen, not buried in the log. "Worth a look"
-lists tables that came out empty or lost over half their rows, even when every
+The error is right there at the end, not buried in the log. "Worth a look" lists tables that came out empty or lost over half their rows, even when every
 test passed.
 
 ### Before you run it
