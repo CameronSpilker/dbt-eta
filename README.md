@@ -1,21 +1,16 @@
 # dbt-eta
 
+[![Test](https://github.com/CameronSpilker/dbt-eta/actions/workflows/test.yml/badge.svg)](https://github.com/CameronSpilker/dbt-eta/actions/workflows/test.yml)
+
 **How long is left on this dbt run?** Type `dbt-eta` where you would type `dbt`, and see.
 
 ![A dbt build with a live countdown, then a timeline of the run](docs/demo.gif)
 
-- The time left, and when it will be done
-- How many models and tests are finished, one square each
-- Rows written by each model, and how that compares with last time
-- What is running now, and which model is holding up the rest
-- At the end, a timeline, tables that came out empty or lost most of their rows,
-  and the models worth speeding up
+Free, open source, and all on your computer. [Nothing is collected.](PRIVACY.md)
 
-Everything stays on your computer. [Nothing is collected.](PRIVACY.md)
+## Try it in one line
 
-## Try it
-
-See it on a made up project, with nothing to install or set up but [uv](https://docs.astral.sh/uv/):
+This plays a made up run. You do not need dbt or a project, only [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uvx --from git+https://github.com/CameronSpilker/dbt-eta dbt-eta demo
@@ -23,48 +18,138 @@ uvx --from git+https://github.com/CameronSpilker/dbt-eta dbt-eta demo
 
 ## Install
 
-Pick one:
+With uv:
 
 ```bash
 uv tool install git+https://github.com/CameronSpilker/dbt-eta
+```
+
+With pipx:
+
+```bash
 pipx install git+https://github.com/CameronSpilker/dbt-eta
+```
+
+With pip:
+
+```bash
 pip install git+https://github.com/CameronSpilker/dbt-eta
 ```
 
-It needs Python 3.9 or newer and has no dependencies, so it cannot clash with
-your dbt packages. It uses whichever `dbt` your terminal finds.
+It needs Python 3.9 or newer. It installs nothing else, so it cannot clash with
+your dbt packages, and it uses whichever `dbt` your terminal finds.
 
-## Use
+## Use it
+
+Go to your dbt project and run what you always run, with `dbt-eta` in front:
+
+```bash
+dbt-eta build
+```
+
+Every dbt flag works:
+
+```bash
+dbt-eta run --select +orders
+dbt-eta build --select tag:daily --exclude stg_events --threads 8
+dbt-eta test --select orders
+dbt-eta run --full-refresh --target prod
+```
+
+See how long something would take, without running it:
+
+```bash
+dbt-eta estimate build --select +orders
+```
+
+Keep typing `dbt` and get dbt-eta (for bash, use `~/.bashrc`). Commands it has
+no view for, like `dbt docs`, go straight to dbt:
+
+```bash
+echo 'alias dbt=dbt-eta' >> ~/.zshrc && source ~/.zshrc
+```
+
+## What you see
+
+### While it runs
+
+![A run at 47%, with the time left, a square per model, rows, and what is running](docs/live.png)
+
+- **The time left**, when it will be done, and the same countdown in your tab's title
+- **Models and tests**, one square each: green is done, blue is running
+- **Rows** for each finished model, and the change since last time
+- **What is running now**, how long it usually takes, and which model is holding up the rest
+
+### When it ends
+
+![The end of a run: a timeline, and the models worth speeding up](docs/finished.png)
+
+The slowest model is not always the one to fix. The orange ones decide how long
+the whole run takes, and the last lines say what speeding each one up would save.
+
+### When something breaks
+
+![A failed run: the error, how to pick up again, and a table that came out empty](docs/failed.png)
+
+The error is the last thing on the screen, not buried in the log. "Worth a look"
+lists tables that came out empty or lost over half their rows, even when every
+test passed.
+
+### Before you run it
+
+![An estimate: about 4 seconds, with a timeline of the plan](docs/estimate.png)
+
+## Try it on a real project
+
+[examples/shop](examples/shop) runs on DuckDB, with no warehouse or login:
+
+```bash
+git clone https://github.com/CameronSpilker/dbt-eta
+cd dbt-eta/examples/shop
+python -m venv .venv && source .venv/bin/activate
+pip install "dbt-core<2" dbt-duckdb ../..
+export DBT_PROFILES_DIR=.
+
+dbt-eta build    # the first run learns the times
+dbt-eta build    # now with a countdown
+```
+
+## In CI
+
+Logs get dbt's own lines, plus one line of progress every 30 seconds. The exit
+code is dbt's, so a failed build still fails.
+
+```yaml
+- run: pip install git+https://github.com/CameronSpilker/dbt-eta
+- run: dbt-eta build --target ci
+```
+
+For a countdown there too, keep `~/.cache/dbt-eta` between runs:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.cache/dbt-eta
+    key: dbt-eta-${{ github.run_id }}
+    restore-keys: dbt-eta-
+```
+
+## Commands
 
 | Type | To |
 | --- | --- |
-| `dbt-eta build` | run it, with the time left |
-| `dbt-eta run -s +orders` | the same, with any flags dbt takes |
-| `dbt-eta estimate build -s +orders` | see how long it would take, without running it |
+| `dbt-eta build`, `run`, `test`, `seed`, `snapshot` | run it, with the time left |
+| `dbt-eta estimate build` | see how long it would take |
+| `dbt-eta build --all-logs` | also see every line dbt prints |
 | `dbt-eta demo` | see it work without dbt |
 | `dbt-eta forget` | delete what is saved for this project |
 
-Add `--all-logs` to also see every line dbt prints. Errors and warnings always show.
+## Which rows it can show
 
-To keep typing `dbt`, add this to your `~/.zshrc` or `~/.bashrc`. Commands
-dbt-eta has no view for go straight to dbt.
+Rows come from what dbt already gets back from your warehouse. dbt-eta never runs
+a query of its own.
 
-```bash
-alias dbt=dbt-eta
-```
-
-## When the first countdown shows
-
-It learns from past runs. If dbt left results from your last run in `target/`,
-you get a countdown right away. If not, the first run shows progress and the
-next one has the countdown.
-
-## Rows and other details
-
-These come from what dbt already gets back from your warehouse. dbt-eta never
-runs a query of its own.
-
-| Warehouse | You see |
+| Warehouse | You see, on dbt Core 1.x |
 | --- | --- |
 | BigQuery | rows, and data scanned |
 | Snowflake | rows, split into new, changed and deleted for incremental models |
@@ -72,27 +157,27 @@ runs a query of its own.
 | Redshift | rows, when it reports them |
 | Databricks | no rows, since it does not tell dbt |
 
-Views hold no rows, so they show only their time. Older Snowflake connectors
-report no real count for tables, so it is left blank. Only DuckDB has been tested
-on real runs so far. The rest follow each dbt adapter's code.
+Views hold no rows. Only DuckDB has been tested on real runs so far. The rest
+follow each dbt adapter's code, so [say so](https://github.com/CameronSpilker/dbt-eta/issues) if one looks off.
 
-## Would it finish sooner if...
+## Questions
 
-The slowest model is not always the one to fix. dbt-eta works out which models
-the whole run waits for, and what speeding each one up would save:
+**Why is there no countdown on my first run?** It learns from past runs. If dbt
+left results from your last run in `target/`, you get one right away. If not, the
+next run has it.
 
-![The end of a run: a timeline, and three models to speed up](docs/shop-end.png)
+**Does it slow dbt down?** It added about a tenth of a second in testing. The
+planning happens beside dbt, not before it.
 
-That is a real run of [examples/shop](examples/shop), which you can try with DuckDB.
+**Does it work with dbt v2 (Fusion)?** Yes. The countdown, progress and timeline are
+tested on v2 and on dbt Core 1.12. Row counts stay blank on v2, because it does not
+report them correctly yet.
 
-## Good to know
+**It says it could not find dbt.** Activate the environment dbt is in, then try again.
 
-- Tested with dbt Core 1.12 on DuckDB. dbt v2 (Fusion) has not been tested yet.
-- It adds about a tenth of a second to a run. The planning happens beside dbt, not before it.
-- dbt's exit code and `logs/dbt.log` stay the same, so scripts keep working.
-- In CI logs it prints dbt's own lines, plus one line of progress every 30 seconds.
-- `NO_COLOR` is respected.
+**How do I remove it?** `dbt-eta forget` in each project, then
+`uv tool uninstall dbt-eta`, `pipx uninstall dbt-eta` or `pip uninstall dbt-eta`.
 
-[How the estimate works](docs/how-it-works.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[How the estimate works](docs/how-it-works.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 Not affiliated with dbt Labs.

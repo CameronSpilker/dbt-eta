@@ -21,8 +21,9 @@ def read(event_data):
     if how in ("table", "incremental", "seed", "snapshot"):
         new, changed, gone = (whole(said.get(f"rows_{k}")) for k in ("inserted", "updated", "deleted"))
         rows = whole(said.get("rows_affected"))
-        # Snowflake answers a new table with "1" when it has no real count.
-        if said.get("code") == "SUCCESS" and new is None and rows == 1:
+        # "SUCCESS 1" from older Snowflake connectors and "SUCCESS 0" from dbt v2
+        # mean it worked, not how many rows there are.
+        if said.get("code") == "SUCCESS" and new is None and rows in (0, 1):
             rows = None
         if how != "table" and (new or changed or gone):
             facts.update(new=new or 0, changed=changed or 0, gone=gone or 0)

@@ -14,7 +14,7 @@ class Run:
         self.running, self.done, self.actual = {}, set(), {}
         self.failed, self.skipped, self.warned, self.spans = set(), set(), set(), {}
         self.begun, self.first_guess, self.furthest = False, None, 0.0
-        self._left, self.stopped = None, False
+        self._left, self.stopped, self.threads_told = None, False, False
         self.planned = False
         self.plan(parents, estimates, guessed)
 
@@ -38,6 +38,7 @@ class Run:
         node = node_info.get("unique_id")
         if name == "ConcurrencyLine":
             self.threads = data.get("num_threads") or self.threads
+            self.threads_told = True
             self._begin(data.get("node_count"))
         elif not node or "Batch" in name:
             return

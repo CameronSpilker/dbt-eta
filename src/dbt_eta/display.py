@@ -100,7 +100,9 @@ def panel(run, look, title, width, height=24):
     dot = (f"   {look['dot']}   ", "dim")
 
     share = run.progress(left)
-    lines = [[], [("  ", None), (title, "bold"), dot, (plural(run.threads, "thread"), "dim")]]
+    lines = [[], [("  ", None), (title, "bold")]]
+    if run.threads_told:
+        lines[-1] += [dot, (plural(run.threads, "thread"), "dim")]
     lines.append([("  ", None), *look.bar(share, max(wide - 6, 10)), (f" {int(share * 100):3d}%", "bold")])
     if run.finished():
         when = [("Finishing up", "bold")]

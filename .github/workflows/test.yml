@@ -38,10 +38,8 @@ jobs:
       - run: pip install "dbt-core<2" dbt-duckdb ../..
       - run: dbt-eta build
       - run: dbt-eta estimate build -s +fct_orders
-  # dbt v2 is not supported yet. This shows how far it gets, and never fails the build.
   with-dbt-v2:
     runs-on: ubuntu-latest
-    continue-on-error: true
     env:
       DBT_PROFILES_DIR: .
     defaults:
@@ -53,39 +51,10 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install dbt ../.. && dbt --version
-      - run: |
-          dbt --log-format json --log-level debug build > /tmp/v2.jsonl
-          python - <<'EOF'
-          import json
-          seen = {}
-          for line in open("/tmp/v2.jsonl"):
-              try:
-                  e = json.loads(line)
-              except ValueError:
-                  print("RAW", line[:300]); continue
-              n, lv = e["info"]["name"], e["info"]["level"]
-              kind = (e["data"].get("node_info") or {}).get("materialized")
-              key = (n, lv, kind if n == "NodeFinished" else "")
-              seen[key] = seen.get(key, 0) + 1
-              if seen[key] == 1 and (lv != "debug" or n == "NodeFinished"):
-                  print(key, line[:1500])
-          print(seen)
-          for r in json.load(open("target/run_results.json"))["results"][:2]: print("RESULT", {k: v for k, v in r.items() if k != "compiled_code"})
-          EOF
-          dbt --quiet ls -s stg_orders --output json --output-keys unique_id --target-path /tmp/t --log-path /tmp/t; ls /tmp/t target
       - run: dbt-eta build
-      - run: |
-          pip install pyte
+      - name: On a terminal, with a countdown and a full summary
+        run: |
           TERM=xterm script -qec "stty cols 100 rows 60; dbt-eta build" raw.txt > /dev/null
-          python - <<'EOF'
-          import re, pyte
-          raw = open("raw.txt", "rb").read().split(b"\n", 1)[1]
-          raw = re.sub(rb"\x1b\[\?2026h|\x1b\[2[23];2t|\x1b\]2;.*?\x07", b"", raw)
-          frames = raw.split(b"\x1b[?2026l")
-          screen = pyte.Screen(100, 60); feed = pyte.ByteStream(screen)
-          for i, f in enumerate(frames):
-              feed.feed(f)
-              if i in (len(frames) * 6 // 10, len(frames) - 1):
-                  print("=" * 40); print("\n".join(x.rstrip() for x in screen.display if x.strip()))
-          EOF
+          grep -q "left" raw.txt && grep -q "Done in" raw.txt && grep -q "Timeline" raw.txt
+          tail -n 35 raw.txt
       - run: dbt-eta estimate build -s +fct_orders

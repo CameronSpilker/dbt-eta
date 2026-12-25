@@ -1,7 +1,9 @@
-"""Record a command as a GIF for the README.
+"""Record a command for the README: a GIF of it all, or a picture of one moment.
 
     pip install pyte pillow
     python scripts/record.py docs/demo.gif dbt-eta demo
+    python scripts/record.py docs/end.png dbt-eta demo           # the last screen
+    SHOT=0.4 python scripts/record.py docs/live.png dbt-eta demo # 40% of the way in
 
 Needs macOS or Linux, ffmpeg and the JetBrains Mono font (set FONT_DIR to its folder).
 """
@@ -60,26 +62,37 @@ def capture(command):
     return chunks, child.wait()
 
 
+def crop(img, screen):
+    """Cut the empty rows off the end."""
+    used = max((y for y, row in enumerate(screen.display) if row.strip()), default=0) + 1
+    return img.crop((0, 0, img.width, PAD * 2 + used * CH))
+
+
 def main(out, command):
     chunks, code = capture(command)
     screen = pyte.Screen(COLS, ROWS)
     feed = pyte.ByteStream(screen)
     end = chunks[-1][0]
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        count = int(end * FPS) + 1
-        for i in range(count):
-            while chunks and chunks[0][0] <= (i + 1) / FPS:
-                feed.feed(chunks.pop(0)[1])
-            draw(screen).save(f"{tmp}/{i:05d}.png", compress_level=1)
-            if i == int(count * float(os.environ.get("SHOT", 0.55))):
-                draw(screen).save(out.replace(".gif", ".png"))
-        for i in range(FPS * 5):  # rest on the last frame
-            os.link(f"{tmp}/{count - 1:05d}.png", f"{tmp}/{count + i:05d}.png")
-        draw(screen).save(out.replace(".gif", "-end.png"))
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", f"{tmp}/%05d.png", "-vf",
-                        "split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none",
-                        out], check=True)
+
+    if out.endswith(".png"):
+        for moment, data in chunks:
+            if moment > end * float(os.environ.get("SHOT", 1)):
+                break
+            feed.feed(data)
+        crop(draw(screen), screen).save(out, optimize=True)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            count = int(end * FPS) + 1
+            for i in range(count):
+                while chunks and chunks[0][0] <= (i + 1) / FPS:
+                    feed.feed(chunks.pop(0)[1])
+                draw(screen).save(f"{tmp}/{i:05d}.png", compress_level=1)
+            for i in range(FPS * 5):  # rest on the last frame
+                os.link(f"{tmp}/{count - 1:05d}.png", f"{tmp}/{count + i:05d}.png")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", f"{tmp}/%05d.png",
+                            "-vf", "split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none",
+                            out], check=True)
     print(out, os.path.getsize(out) // 1024, "KB, exit", code, f"ran {end:.0f}s")
 
 

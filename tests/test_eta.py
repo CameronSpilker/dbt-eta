@@ -181,6 +181,7 @@ def test_rows_from_each_warehouse():
 
 def test_rows_left_out_when_not_real():
     assert "rows" not in finished("table", code="SUCCESS", rows_affected=1)  # older Snowflake
+    assert "rows" not in finished("table", code="SUCCESS", rows_affected=0)  # dbt v2
     assert "rows" not in finished("table", rows_affected=-1)  # Redshift
     assert "rows" not in finished("table", query_id="x")  # Databricks
     assert "rows" not in finished("view", rows_affected=1)

@@ -38,6 +38,8 @@ COVERED = {"MainReportVersion", "AdapterRegistered", "FoundStats", "Formatting",
            "FinishedRunningStats", "EndOfRunSummary", "StatsLine", "UnableToPartialParse", "PartialParsingNotEnabled",
            "ArtifactWritten", "CommandCompleted"}
 
+CHATTER = re.compile(r"dbt \d\S*$|Loading \S+$|Waiting for lease on ")  # dbt v2 starting up
+
 
 def read_json(path):
     try:
@@ -193,7 +195,7 @@ def show(line, run, screen, everything, stopping):
         if name == "NodeFinished" or "Skip" in name or (name.startswith("Log") and name.endswith("Result")):
             return  # said above; the details of a failure come at the end and are shown
         said = str(info.get("msg", "")).strip()
-        if name in COVERED or not said or (name == "Generic" and re.fullmatch(r"dbt [\d.]+\S*", said)):
+        if name in COVERED or not said or (name == "Generic" and CHATTER.match(said)):
             return
         if run.finished() and not screen.spaced:
             screen.spaced = True
@@ -263,7 +265,7 @@ def with_dbt(argv, screen):
             planner.join(0.1)
         screen.flush()
         run.plan(planner.result, *history.estimate(planner.result))
-        return say_estimate(run, threads, screen)
+        return say_estimate(run, screen)
 
     code = stream(dbt, argv, run, screen, f"dbt {cmd}", everything, planner, history)
     if screen.live and (run.begun or run.stopped):
@@ -299,7 +301,7 @@ def forget(saved):
     return 0
 
 
-def say_estimate(run, threads, screen):
+def say_estimate(run, screen):
     if not run.parents:
         screen.text("dbt found nothing to run for that selection.")
         return 1
@@ -308,7 +310,7 @@ def say_estimate(run, threads, screen):
         screen.text(f"{nodes}, but most have no past times yet. Run it once with dbt-eta first.")
         return 1
     seconds, chain, spans = play_out(run.estimates, run.parents, run.threads, priority=run.priority)
-    on = f" on {run.threads} thread{'' if run.threads == 1 else 's'}" if threads else ", one at a time"
+    on = f", {run.threads} at a time" if run.threads > 1 else ", one at a time"
     slow = max(chain, key=run.estimates.get)
     screen.line([])
     screen.line([("  About ", None), (clock(seconds), "bold"), (f" for {nodes}{on}.", None)])
@@ -329,6 +331,9 @@ def entry():
     except KeyboardInterrupt:
         print(f"Stopped after {clock(time.monotonic() - started)}.")
         sys.exit(130)
+    except BrokenPipeError:  # piped into something that stopped reading, like head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
 
 
 if __name__ == "__main__":
