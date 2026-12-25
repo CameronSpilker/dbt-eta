@@ -4,16 +4,16 @@
 
 **How long is left on this dbt run?** Type `dbt-eta` where you would type `dbt`, and see.
 
-![A dbt build with a live countdown, then a timeline of the run](docs/demo.gif)
+![A dbt build with a live countdown, then a timeline of the run](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/demo.gif)
 
-Free, open source, and all on your computer. [Nothing is collected.](PRIVACY.md)
+Free, open source, and all on your computer. [Nothing is collected.](https://github.com/CameronSpilker/dbt-eta/blob/main/PRIVACY.md)
 
 ## Try it in one line
 
 This plays a made up run. You do not need dbt or a project, only [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx --from git+https://github.com/CameronSpilker/dbt-eta dbt-eta demo
+uvx dbt-eta demo
 ```
 
 ## Install
@@ -21,19 +21,19 @@ uvx --from git+https://github.com/CameronSpilker/dbt-eta dbt-eta demo
 With uv:
 
 ```bash
-uv tool install git+https://github.com/CameronSpilker/dbt-eta
+uv tool install dbt-eta
 ```
 
 With pipx:
 
 ```bash
-pipx install git+https://github.com/CameronSpilker/dbt-eta
+pipx install dbt-eta
 ```
 
 With pip:
 
 ```bash
-pip install git+https://github.com/CameronSpilker/dbt-eta
+pip install dbt-eta
 ```
 
 It needs Python 3.9 or newer. It installs nothing else, so it cannot clash with
@@ -73,7 +73,7 @@ echo 'alias dbt=dbt-eta' >> ~/.zshrc && source ~/.zshrc
 
 ### While it runs
 
-![A run at 47%, with the time left, a square per model, rows, and what is running](docs/live.png)
+![A run at 47%, with the time left, a square per model, rows, and what is running](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/live.png)
 
 - **The time left**, when it will be done, and the same countdown in your tab's title
 - **Models and tests**, one square each: green is done, blue is running
@@ -82,25 +82,25 @@ echo 'alias dbt=dbt-eta' >> ~/.zshrc && source ~/.zshrc
 
 ### When it ends
 
-![The end of a run: a timeline, and the models worth speeding up](docs/finished.png)
+![The end of a run: a timeline, and the models worth speeding up](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/finished.png)
 
 The slowest model is not always the one to fix. The orange ones decide how long
 the whole run takes, and the last lines say what speeding each one up would save.
 
 ### When something breaks
 
-![A failed run: the error, how to pick up again, and a table that came out empty](docs/failed.png)
+![A failed run: the error, how to pick up again, and a table that came out empty](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/failed.png)
 
 The error is right there at the end, not buried in the log. "Worth a look" lists tables that came out empty or lost over half their rows, even when every
 test passed.
 
 ### Before you run it
 
-![An estimate: about 4 seconds, with a timeline of the plan](docs/estimate.png)
+![An estimate: about 4 seconds, with a timeline of the plan](https://raw.githubusercontent.com/CameronSpilker/dbt-eta/main/docs/estimate.png)
 
 ## Try it on a real project
 
-[examples/shop](examples/shop) runs on DuckDB, with no warehouse or login:
+[examples/shop](https://github.com/CameronSpilker/dbt-eta/tree/main/examples/shop) runs on DuckDB, with no warehouse or login:
 
 ```bash
 git clone https://github.com/CameronSpilker/dbt-eta
@@ -119,7 +119,7 @@ Logs get dbt's own lines, plus one line of progress every 30 seconds. The exit
 code is dbt's, so a failed build still fails.
 
 ```yaml
-- run: pip install git+https://github.com/CameronSpilker/dbt-eta
+- run: pip install dbt-eta
 - run: dbt-eta build --target ci
 ```
 
@@ -177,6 +177,6 @@ report them correctly yet.
 **How do I remove it?** `dbt-eta forget` in each project, then
 `uv tool uninstall dbt-eta`, `pipx uninstall dbt-eta` or `pip uninstall dbt-eta`.
 
-[How the estimate works](docs/how-it-works.md) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[How the estimate works](https://github.com/CameronSpilker/dbt-eta/blob/main/docs/how-it-works.md) · [Privacy](https://github.com/CameronSpilker/dbt-eta/blob/main/PRIVACY.md) · [Contributing](https://github.com/CameronSpilker/dbt-eta/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/CameronSpilker/dbt-eta/blob/main/LICENSE)
 
 Not affiliated with dbt Labs.
